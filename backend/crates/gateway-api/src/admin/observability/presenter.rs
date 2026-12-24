@@ -1,6 +1,34 @@
 //! 观测领域事实到管理页面的展示投影
 
 use super::*;
+
+impl From<gateway_core::engine::execution::LiveRequestSnapshot> for LiveRequestView {
+    fn from(row: gateway_core::engine::execution::LiveRequestSnapshot) -> Self {
+        Self {
+            id: row.id,
+            started_at: DateTime::<Utc>::from(row.started_at).timestamp_millis(),
+            finished_at: row
+                .finished_at
+                .map(|at| DateTime::<Utc>::from(at).timestamp_millis()),
+            stage: row.stage,
+            sub2api_user_id: row.actor.map(|(user, _)| user.to_string()),
+            sub2api_key_id: row.actor.map(|(_, key)| key.to_string()),
+            key_id: row.key_id,
+            key_name: row.key_name,
+            endpoint: row.endpoint,
+            model: row.model,
+            transport: row.transport,
+            upstream_transport: row.upstream_transport,
+            account_id: row.account_id,
+            account_name: row.account_name,
+            attempts: row.attempts,
+            status: row.status,
+            error_kind: row.error_kind,
+            tokens: row.tokens,
+            revision: row.revision,
+        }
+    }
+}
 use gateway_core::metering::Usage;
 
 pub(crate) fn display_duration(value: Option<u64>) -> String {
@@ -273,6 +301,8 @@ pub(crate) fn usage_list_record_view(
         recovered: record.recovered,
         logical_outcome: record.outcome.as_str().to_owned(),
         client_api_key_name: record.client_api_key_name,
+        sub2api_actor: record.sub2api_actor,
+        sub2api_session: record.sub2api_session,
         id: record.id,
         provider: record.provider_kind,
         authentication_kind: record.provider_account_authentication_kind,

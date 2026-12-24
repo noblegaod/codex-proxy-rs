@@ -34,10 +34,13 @@ export function resolveAccountCreatePresentation(input: {
     description = t('accounts.onboarding.refreshTokenDescription')
 
   let canSubmit = !input.busy && (input.reauthorizing || isBatch || modes.some(option => option.value === mode))
-  if (mode === 'oauth')
-    canSubmit &&= Boolean(authorization.flow && input.callback.trim())
-  else if (mode !== 'api_key')
+  if (mode === 'oauth') {
+    canSubmit &&= Boolean(authorization.flow && input.callback.trim() && !authorization.callbackError)
+      && (id !== 'openai' || authorization.status === 'waiting')
+  }
+  else if (mode !== 'api_key') {
     canSubmit &&= Boolean(form.importTexts[mode].trim())
+  }
 
   return {
     configuring,

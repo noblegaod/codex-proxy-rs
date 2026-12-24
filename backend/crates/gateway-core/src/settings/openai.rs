@@ -1,9 +1,39 @@
 //! OpenAI 请求的国家、路由头与 OAuth 审核模型设置
 
-/// OpenAI 请求策略与覆盖值，独立于客户端身份和并发调度
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionRoutingMode {
+    Key,
+    Session,
+    Locked,
+    Sub2apiUser,
+}
+
+impl SessionRoutingMode {
+    #[must_use]
+    pub const fn locks_account(self) -> bool {
+        matches!(self, Self::Locked | Self::Sub2apiUser)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionRouting {
+    pub mode: SessionRoutingMode,
+    pub client_key_ids: Vec<String>,
+    pub creation_minutes: u32,
+    pub renewal_minutes: u32,
+    pub queue_minutes: u32,
+    pub adopt_existing: bool,
+    pub require_installation: bool,
+}
+
+/// OpenAI 请求策略与覆盖值
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenAiRequestSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_routing: Option<SessionRouting>,
     pub request_country: OpenAiRequestCountry,
     pub oauth_guardian_review_model: bool,
     pub residency: Option<String>,
@@ -11,7 +41,43 @@ pub struct OpenAiRequestSettings {
 }
 
 impl OpenAiRequestSettings {
+    #[must_use]
+    pub fn routing_for(&self, key: &crate::policy::ClientApiKeyId) -> Option<&SessionRouting> {
+        self.session_routing
+            .as_ref()
+            .filter(|settings| settings.client_key_ids.iter().any(|id| id == key.as_str()))
+    }
+
+    /// 仅信任管理员明确分配给 Sub2API 的专用客户端密钥。
+    #[must_use]
+    pub fn sub2api_actor(
+        &self,
+        key: &crate::policy::ClientApiKeyId,
+        context: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<(i64, i64)> {
+        if self.routing_for(key)?.mode != SessionRoutingMode::Sub2apiUser {
+            return None;
+        }
+        let user = context.get("sub2api_user_id")?.as_i64()?;
+        let api_key = context.get("sub2api_key_id")?.as_i64()?;
+        (user > 0 && api_key > 0).then_some((user, api_key))
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
+        if let Some(routing) = &self.session_routing
+            && (routing.client_key_ids.is_empty()
+                || routing.client_key_ids.len() > 200
+                || routing.client_key_ids.iter().any(|id| {
+                    !id.strip_prefix("key_").is_some_and(|key| {
+                        key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                })
+                || routing.creation_minutes > 1440
+                || routing.renewal_minutes > 43200
+                || routing.queue_minutes > 60)
+        {
+            return Err("openai_request_settings.session_routing");
+        }
         self.request_country
             .validate()
             .map_err(|_| "openai_request_settings.request_country")?;
@@ -38,6 +104,7 @@ impl OpenAiRequestSettings {
 impl Default for OpenAiRequestSettings {
     fn default() -> Self {
         Self {
+            session_routing: None,
             request_country: Default::default(),
             oauth_guardian_review_model: true,
             residency: None,

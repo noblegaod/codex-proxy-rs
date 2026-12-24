@@ -666,6 +666,15 @@ async fn openai_request_settings_round_trip_into_snapshot() {
     ] {
         let mut update = settings_with_margin(600);
         let headers = gateway_core::settings::OpenAiRequestSettings {
+            session_routing: enabled.then(|| gateway_core::settings::SessionRouting {
+                mode: gateway_core::settings::SessionRoutingMode::Locked,
+                client_key_ids: vec!["key_00000000000000000000000000000001".to_owned()],
+                creation_minutes: 10,
+                renewal_minutes: 5,
+                queue_minutes: 0,
+                adopt_existing: false,
+                require_installation: true,
+            }),
             request_country: country.clone(),
             oauth_guardian_review_model: enabled,
             residency: enabled.then(|| "us".to_owned()),

@@ -1536,6 +1536,36 @@ fn observation_store_failures_never_block_successful_delivery() {
 }
 
 #[test]
+fn local_session_rejection_records_safe_reason_without_claiming_an_upstream_attempt() {
+    let operation = generate_operation();
+    let route_plan = plan(&operation);
+    let failure = ProviderError::new(
+        ProviderErrorKind::SessionPolicyRestricted,
+        UpstreamSendState::NotSent,
+    )
+    .with_request_details("session_id_required", None)
+    .with_retry_prohibited();
+    let (coordinator, store, _) = coordinator(vec![Script::Error(failure)]);
+    let mut session = block_on(coordinator.start(
+        model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+        operation,
+        route_plan,
+        None,
+        None,
+        CancellationToken::new(),
+    ))
+    .expect("start");
+    block_on(session.collect_uncommitted()).expect_err("session missing");
+    let state = store.state.lock().unwrap();
+    let record = &state.finalizations[0];
+    assert_eq!(
+        record.provider_error_code.as_deref(),
+        Some("session_id_required")
+    );
+    assert!(record.upstream_status_code.is_none());
+}
+
+#[test]
 fn terminal_provider_error_preserves_request_local_upstream_response() {
     let operation = generate_operation();
     let route_plan = plan(&operation);

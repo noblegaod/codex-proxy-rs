@@ -11,6 +11,19 @@ pub(crate) fn push_usage_filter(
     filter: &UsageRecordFilter,
     alias: &str,
 ) {
+    if let Some(value) = &filter.sub2api_actor {
+        // 按完整的用户、密钥或会话短号匹配，U4 不能命中 U42。
+        let actor = format!("({alias}.request_observation_json #>> '{{request,sub2apiActor}}')");
+        let value = value.to_ascii_uppercase();
+        query.push(format!(" and {actor} is not null and "));
+        if let Some(session) = value.strip_prefix('S') {
+            query.push(format!("left({alias}.continuation_affinity_hash, 12) = "));
+            query.push_bind(session.to_ascii_lowercase());
+        } else {
+            query.push_bind(value);
+            query.push(format!(" = any(string_to_array({actor}, ' / '))"));
+        }
+    }
     if let Some(value) = &filter.client_api_key_name {
         query.push(format!(" and {alias}.client_api_key_name_snapshot like "));
         query.push_bind(literal_contains_pattern(value));
@@ -128,7 +141,11 @@ pub(crate) fn push_usage_filter(
 }
 
 pub(crate) const USAGE_LIST_RECORD_SELECT: &str =
-    "select mr.id, mr.outcome, mr.provider_error_code as error_code, mr.error_message, mr.client_status_code, mr.client_api_key_name_snapshot as client_api_key_name, mr.endpoint, mr.client_transport, mr.requested_model_id,
+    "select mr.id, mr.outcome, mr.provider_error_code as error_code, mr.error_message, mr.client_status_code, mr.client_api_key_name_snapshot as client_api_key_name,
+            mr.request_observation_json #>> '{request,sub2apiActor}' as sub2api_actor,
+            case when mr.request_observation_json #>> '{request,sub2apiActor}' is not null
+                then left(mr.continuation_affinity_hash, 12) end as sub2api_session,
+            mr.endpoint, mr.client_transport, mr.requested_model_id,
             mr.error_kind, mr.upstream_status_code,
             facts.has_upstream_error, facts.websocket_close_code, facts.upstream_error_message, mr.retry_after_ms,
             mr.continuation_unavailable_reason, mr.upstream_connection_exit_reason,

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { AccountGroupRef, AccountImportTask } from '@/api'
 import type { AccountImportMode } from '@/providers/accounts'
-import { ZButton, ZDialog, ZForm, ZIconButton, ZSegmented } from '@codex-proxy/ui'
+import { ZButton, ZCheckbox, ZDialog, ZForm, ZIconButton, ZSegmented } from '@codex-proxy/ui'
 import { Copy, LayoutGrid, Settings2 } from '@lucide/vue'
 import { computed, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -38,6 +38,9 @@ const {
   handleCreate,
   handleAuthorizeOAuth,
   openCreateAccount,
+  openOpenAI,
+  openMigration,
+  allowReplacement,
   openReauthorizeAccount,
   clearCreate,
 } = useAccountOnboarding({
@@ -45,7 +48,12 @@ const {
   onImportTaskCreated: (task, reveal) => emit('importTaskCreated', task, reveal),
 })
 
-defineExpose({ open: openCreateAccount, reauthorize: openReauthorizeAccount })
+defineExpose({
+  open: openCreateAccount,
+  openOpenAI,
+  openMigration,
+  reauthorize: openReauthorizeAccount,
+})
 
 const copyWithToast = useCopyText()
 const accountCopyValue = computed(() =>
@@ -57,7 +65,13 @@ const accountCopyValue = computed(() =>
 const busy = computed(() => saving.value
   || authorization.value.status === 'starting'
   || authorization.value.status === 'completing')
-const canSelect = computed(() => form.value.source?.kind === 'bundle' || Boolean(accountCreateProvider(form.value)))
+const canSelect = computed(() => {
+  if (form.value.migration?.refreshHandoff === false)
+    return false
+  if (form.value.migration?.proxy && (form.value.proxyMode !== 'proxy' || !form.value.proxyId.trim()))
+    return false
+  return form.value.source?.kind === 'bundle' || Boolean(accountCreateProvider(form.value))
+})
 const formRef = useTemplateRef<InstanceType<typeof ZForm>>('formElement')
 const settingsRules = useAccountSettingsFormRules(() => ({
   ...form.value,
@@ -91,7 +105,13 @@ watch([
 async function continueToImport() {
   if (!canSelect.value || props.groupsLoading || busy.value || !await formRef.value?.validate().catch(() => false))
     return
+  if (form.value.migration?.document) {
+    await handleCreate()
+    return
+  }
   form.value.step = 'import'
+  if (accountCreateProvider(form.value) === 'openai' && form.value.mode === 'oauth')
+    await handleAuthorizeOAuth()
 }
 </script>
 
@@ -113,6 +133,16 @@ async function continueToImport() {
     </template>
 
     <div class="grid gap-4">
+      <p v-if="form.migration" class="text-z-sm text-z-text-secondary">
+        {{ form.migration.document ? t('navigation.ops.reviewImport') : t('navigation.ops.disabledImport') }}
+        <span v-if="form.migration.proxy" class="text-z-warning-text">{{ t('navigation.ops.proxyRequired') }}</span>
+      </p>
+      <ZCheckbox
+        v-if="form.migration?.refreshHandoff !== undefined"
+        v-model="form.migration.refreshHandoff"
+        :disabled="busy"
+        :label="t('navigation.ops.legacyHandoff')"
+      />
       <AccountIdentityCard v-if="account" :account="account">
         <ZIconButton
           size="small"
@@ -129,7 +159,7 @@ async function continueToImport() {
       </ZForm>
       <template v-if="!view.configuring">
         <ZSegmented
-          v-if="!account && !view.isBatch"
+          v-if="!account && !view.isBatch && !form.migration"
           v-model="mode"
           :aria-label="t('accounts.onboarding.howToAddAccount')"
           :options="view.modeOptions"
@@ -140,6 +170,7 @@ async function continueToImport() {
           v-if="mode === 'oauth'"
           v-model="callback"
           :authorization="authorization"
+          :openai="view.provider === 'openai'"
           :panel-title="view.oauth.title"
           :panel-description="view.oauth.description"
           :callback-label="view.oauth.callbackLabel"
@@ -154,6 +185,12 @@ async function continueToImport() {
           :label="view.importInput.label"
           :placeholder="view.importInput.placeholder"
           :uploadable="view.importInput.uploadable"
+          :disabled="busy"
+        />
+        <ZCheckbox
+          v-if="account?.provider === 'openai' && authorization.flow"
+          v-model="allowReplacement"
+          :label="t('navigation.ops.replace')"
           :disabled="busy"
         />
       </template>
@@ -178,7 +215,7 @@ async function continueToImport() {
         {{ t('common.actions.previous') }}
       </ZButton>
       <ZButton v-if="view.configuring" type="primary" :disabled="!canSelect || groupsLoading || busy" @click="continueToImport">
-        {{ t('accounts.onboarding.continueImporting') }}
+        {{ form.migration?.document ? t('navigation.ops.importCredentials') : t('accounts.onboarding.continueImporting') }}
       </ZButton>
       <ZButton v-else-if="mode === 'api_key'" type="primary" native-type="submit" :form="importFormId" :loading="saving" :disabled="!view.canSubmit">
         {{ view.submitLabel }}

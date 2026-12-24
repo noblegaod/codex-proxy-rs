@@ -55,6 +55,14 @@ export function useSettingsFormRules(form: () => SettingsForm) {
     'refreshConcurrency': integer(settingsLimits.refreshConcurrency, t('settings.form.invalidRefreshSettings')),
     'maxConcurrentPerAccount': integer(settingsLimits.maxConcurrentPerAccount, t('settings.form.invalidConcurrency')),
     'openaiGuardianReservedConcurrency': integer(settingsLimits.openaiGuardianReservedConcurrency, t('settings.form.invalidReviewConcurrency')),
+    'openaiRequestSettings.sessionRouting.clientKeyIds': {
+      type: 'array',
+      min: 1,
+      max: 200,
+      required: true,
+      message: t('settings.sessionRouting.scopeRequired'),
+      trigger: 'change',
+    },
     'accountAffinity': {
       required: true,
       trigger: 'change',

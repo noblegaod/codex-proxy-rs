@@ -1130,6 +1130,33 @@ mod import_settings {
     }
 
     #[test]
+    fn import_source_requires_create_only_and_disabled_for_import_and_oauth() {
+        for (create_only, enabled, source, valid) in [
+            (true, false, "sub2api:example.org:123", true),
+            (false, false, "sub2api:example.org:123", false),
+            (true, true, "sub2api:example.org:123", false),
+            (true, false, "https://example.org/", false),
+            (true, false, "", false),
+        ] {
+            let settings = json!({
+                "createOnly": create_only, "enabled": enabled, "importSource": source,
+                "concurrencyLimit": null, "weight": 1, "groupIds": [],
+            });
+            let import: AccountImportRequest = serde_json::from_value(json!({
+                "provider": "openai", "data": {}, "settings": settings
+            }))
+            .unwrap();
+            let oauth: CompleteAccountAuthorizationRequest = serde_json::from_value(json!({
+                "provider": "openai", "flowId": "flow-test", "callbackUrl": "code",
+                "settings": settings
+            }))
+            .unwrap();
+            assert_eq!(import.validate().is_ok(), valid);
+            assert_eq!(oauth.validate().is_ok(), valid);
+        }
+    }
+
+    #[test]
     fn import_settings_require_a_complete_explicit_configuration() {
         let settings =
             json!({"enabled": false, "concurrencyLimit": null, "weight": 100, "groupIds": []});

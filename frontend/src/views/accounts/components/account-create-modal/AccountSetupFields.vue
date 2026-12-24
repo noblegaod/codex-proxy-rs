@@ -57,7 +57,7 @@ const name = computed({
         :aria-label="t('accounts.onboarding.selectAccountPlatform')"
         :leading-option="{ value: 'bundle', label: t('accounts.onboarding.batchImport'), icon: LayoutGrid }"
         display="label"
-        :disabled="disabled"
+        :disabled="disabled || !!form.migration"
         size="large"
       />
     </fieldset>
@@ -72,6 +72,7 @@ const name = computed({
       v-model:selected-group-ids="form.groupIds"
       v-model:proxy-mode="form.proxyMode"
       v-model:proxy-id="form.proxyId"
+      :show-scheduling="!form.migration || !!form.migration.document"
       preserve-model-access
       show-platform-icon
 

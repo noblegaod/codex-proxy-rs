@@ -9,6 +9,7 @@ where
     S: SessionState + Clone + Send + Sync + 'static,
 {
     Router::new()
+        .route("/api/admin/operations/live", get(live_monitor::<S>))
         .route("/api/admin/dashboard/summary", get(dashboard_summary::<S>))
         .route("/api/admin/dashboard/trend", get(dashboard_trend::<S>))
         .route("/api/admin/usage/records", get(usage_records::<S>))
@@ -39,6 +40,38 @@ where
             "/api/admin/diagnostics/export",
             get(super::export::download::<S>),
         )
+}
+
+async fn live_monitor<S>(
+    _auth: AdminAuth,
+    State(state): State<S>,
+    AdminQuery(query): AdminQuery<LiveQuery>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: SessionState + Send + Sync,
+{
+    let minutes = query.minutes.unwrap_or(15);
+    if !matches!(minutes, 5 | 15 | 30 | 60) {
+        return Err(AdminError::bad_request(
+            "Expected a window of 5, 15, 30 or 60 minutes.",
+        ));
+    }
+    let now = std::time::SystemTime::now();
+    let since = now - std::time::Duration::from_secs(minutes * 60);
+    let snapshot = state.live_requests(since);
+    let data = LiveMonitorView {
+        observed_at: DateTime::<Utc>::from(now).timestamp_millis(),
+        truncated: snapshot.evicted_at.is_some_and(|at| at >= since),
+        requests: snapshot
+            .requests
+            .into_iter()
+            .map(LiveRequestView::from)
+            .collect(),
+    };
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)),
+    ))
 }
 
 pub(crate) async fn dashboard_summary<S>(

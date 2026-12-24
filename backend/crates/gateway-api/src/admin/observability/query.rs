@@ -9,6 +9,12 @@ pub const DEFAULT_PAGE_SIZE: u16 = 50;
 /// 观测列表允许的最大页大小
 pub const MAX_PAGE_SIZE: u16 = DomainPageSize::MAX;
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LiveQuery {
+    pub minutes: Option<u64>,
+}
+
 /// Dashboard 查询参数
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -31,6 +37,7 @@ impl DashboardQuery {
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UsageQuery {
+    pub sub2api_actor: Option<String>,
     pub client_api_key_name: Option<String>,
     pub account_search: Option<String>,
     pub status: Option<String>,
@@ -341,6 +348,7 @@ pub(crate) fn usage_filter(query: &UsageQuery) -> domain::UsageFilter {
     domain::UsageFilter {
         client_api_key_name: non_empty(query.client_api_key_name.clone()),
         provider_account_search: non_empty(query.account_search.clone()),
+        sub2api_actor: non_empty(query.sub2api_actor.clone()),
         provider_kind: non_empty(query.provider.clone()),
         model_contains: non_empty(query.model.clone()),
         ..Default::default()

@@ -63,6 +63,7 @@ const MAX_ACCOUNT_GROUP_BATCH: usize = 1000;
 const MAX_AVATAR_VERSION_BYTES: usize = 32;
 
 mod concurrency;
+mod credential_ops;
 mod credentials;
 mod handlers;
 mod import_tasks;

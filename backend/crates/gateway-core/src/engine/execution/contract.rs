@@ -384,6 +384,10 @@ pub trait ExecutionSession: Send {
 }
 
 pub trait ExecutionService: Send + Sync {
+    fn live_requests(&self, _since: std::time::SystemTime) -> super::LiveSnapshot {
+        super::LiveSnapshot::default()
+    }
+
     /// 未就绪时管理与健康接口仍可运行，模型认证按既有路径报告不可用
     fn request_settings(&self) -> Option<RequestSettings> {
         None

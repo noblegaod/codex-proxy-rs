@@ -2,6 +2,38 @@
 
 use super::*;
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LiveMonitorView {
+    pub observed_at: i64,
+    pub truncated: bool,
+    pub requests: Vec<LiveRequestView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LiveRequestView {
+    pub id: String,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    pub stage: &'static str,
+    pub sub2api_user_id: Option<String>,
+    pub sub2api_key_id: Option<String>,
+    pub key_id: String,
+    pub key_name: Option<String>,
+    pub endpoint: String,
+    pub model: Option<String>,
+    pub transport: &'static str,
+    pub upstream_transport: Option<String>,
+    pub account_id: Option<String>,
+    pub account_name: Option<String>,
+    pub attempts: u32,
+    pub status: Option<u16>,
+    pub error_kind: Option<&'static str>,
+    pub tokens: Option<u64>,
+    pub revision: u64,
+}
+
 /// 观测列表响应数据
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,6 +118,10 @@ pub struct ImageBillingView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageListRecordView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sub2api_actor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sub2api_session: Option<String>,
     pub quota_credits_used: bool,
     pub platform_icon: Option<String>,
     pub error_origin: &'static str,

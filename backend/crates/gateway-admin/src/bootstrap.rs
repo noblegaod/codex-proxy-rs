@@ -163,6 +163,10 @@ async fn initialize_inner(
     public_services.register_accounts(&accounts)?;
     public_services.register_usage_data(&usage_data)?;
     let services = AdminServices {
+        credential_ops: Arc::new(crate::CredentialOps::new(
+            accounts.clone(),
+            store.accounts(),
+        )),
         peer_link: Arc::new(use_case::peer_link::DefaultPeerLinkService::new(
             store.client_keys(),
             store.accounts(),
@@ -239,6 +243,7 @@ async fn initialize_inner(
             settings: store.settings(),
         });
     let worker_contributions = vec![
+        services.credential_ops.worker()?,
         backup_task.into_worker()?,
         import_task.into_worker()?,
         freeze_recovery.into_worker()?,

@@ -1999,6 +1999,548 @@ async fn assert_spillover_on_wire(anonymous: bool) {
     server.verify().await;
 }
 
+const ROUTE_KEY_A: &str = "key_0000000000000000000000000000000a";
+const ROUTE_KEY_B: &str = "key_0000000000000000000000000000000b";
+
+fn routed_context(
+    key: &str,
+    mode: gateway_core::settings::SessionRoutingMode,
+    profile: Option<OpaqueProviderData>,
+    middleware: Option<Arc<dyn MiddlewarePlan>>,
+    scope: Arc<FrozenAccountScope>,
+) -> AttemptContext {
+    use gateway_core::settings::{OpenAiRequestSettings, SessionRouting};
+    let settings = OpenAiRequestSettings {
+        session_routing: Some(SessionRouting {
+            mode,
+            client_key_ids: vec![ROUTE_KEY_A.into(), ROUTE_KEY_B.into()],
+            creation_minutes: 10,
+            renewal_minutes: 5,
+            queue_minutes: 0,
+            adopt_existing: false,
+            require_installation: true,
+        }),
+        ..Default::default()
+    };
+    AttemptContext::new(
+        RequestAttemptContext::new(
+            ModelRequestId::new("req_routed").unwrap(),
+            ClientApiKeyId::new(key).unwrap(),
+        )
+        .with_request_profile(profile)
+        .with_middleware(
+            middleware.map(|m| {
+                FrozenMiddlewarePlan::new(
+                    m,
+                    ExtensionSetReference::new(
+                        ExtensionSetId::new("session-test".to_owned()).unwrap(),
+                        Arc::new(TestExtensionLease),
+                    ),
+                )
+            }),
+            Arc::from([]),
+            "/v1/responses".to_owned(),
+            ClientTransport::HttpSse,
+        )
+        .with_openai_request_settings(settings),
+        NonZeroU32::MIN,
+        SystemTime::now() + Duration::from_secs(5),
+        account_policy(),
+        AccountAttemptContext::new(BTreeSet::new(), None, None).with_account_scope(scope),
+        None,
+        CancellationToken::new(),
+    )
+}
+
+#[tokio::test]
+async fn sub2api_http_sse_uses_oauth_websocket_without_forwarding_relay_identity() {
+    use gateway_core::settings::SessionRoutingMode::Sub2apiUser;
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_subagent_a").await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket =
+            crate::transport::accept_codex_test_websocket_with(socket, |req, response| {
+                assert!(!req.headers().contains_key("x-sub2api-user-id"));
+                assert!(!req.headers().contains_key("x-sub2api-key-id"));
+                response.headers_mut().insert(
+                    "sec-websocket-extensions",
+                    "permessage-deflate".parse().unwrap(),
+                );
+            })
+            .await;
+        let first = socket.next().await.unwrap().unwrap();
+        let body: Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
+        assert_eq!(body["type"], "response.create");
+        assert!(body.get("sub2api_user_id").is_none() && body.get("sub2api_key_id").is_none());
+        for event in [
+            json!({"type":"response.created","response":{"id":"resp_relay","status":"in_progress"}}),
+            json!({"type":"response.completed","response":{"id":"resp_relay","status":"completed","model":"gpt-5.4","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}),
+        ] {
+            socket
+                .send(Message::Text(event.to_string().into()))
+                .await
+                .unwrap();
+        }
+    });
+    let request = ProtocolPayload::json_object(
+        "openai",
+        json!({"model":"gpt-5.4","input":"hello","stream":true})
+            .as_object()
+            .unwrap()
+            .clone(),
+    )
+    .unwrap()
+    .with_context(Map::from_iter([
+        ("sub2api_user_id".into(), json!(42)),
+        ("sub2api_key_id".into(), json!(7)),
+        ("session_id".into(), json!("relay-session")),
+    ]));
+    let mut events = provider_with_base_url(&store, base_url)
+        .execute(
+            planned_request(
+                "openai",
+                Operation::Generate(GenerateRequest::from_protocol_payload(request)),
+            ),
+            routed_context(
+                ROUTE_KEY_A,
+                Sub2apiUser,
+                None,
+                None,
+                contract_account_scope(),
+            ),
+        )
+        .await
+        .expect("relay admitted");
+    let mut completed = 0;
+    while let Some(event) = events.next().await {
+        if let Some(wire) = event.unwrap().wire_event()
+            && wire.data()["type"] == "response.completed"
+        {
+            completed += 1;
+        }
+    }
+    server.await.unwrap();
+    assert_eq!(completed, 1);
+}
+
+#[tokio::test]
+async fn sub2api_user_binding_preserves_owner_across_sessions_and_separates_users() {
+    use gateway_core::settings::SessionRoutingMode::Sub2apiUser;
+    let store = Arc::new(MemoryAccountStore::default());
+    for id in ["acct_subagent_a", "acct_subagent_b"] {
+        create_account(&store, id).await;
+    }
+    let server = MockServer::start().await;
+    let affinity = Arc::new(MemorySessionAffinity::default());
+    let provider = provider_with_affinity_and_base_url(&store, affinity.clone(), server.uri());
+    let scope = |account: &str| {
+        let entry = RuntimeAccount::new(ProviderKind::new("openai").unwrap(), BTreeSet::new());
+        Arc::new(FrozenAccountScope::new(
+            Arc::new(RuntimeAccountDirectory::new(BTreeMap::from([(
+                ProviderAccountId::new(account).unwrap(),
+                entry,
+            )]))),
+            ClientRoutingScope::all_accounts(),
+        ))
+    };
+    let execute = |user: i64, key: i64, session: Option<&str>, owner: &str| {
+        let payload = ProtocolPayload::json_object(
+            "openai",
+            json!({
+                "model":"gpt-5.4", "input":"hello"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+        .unwrap()
+        .with_context(Map::from_iter([
+            ("session_id".into(), json!(session)),
+            ("sub2api_user_id".into(), json!(user)),
+            ("sub2api_key_id".into(), json!(key)),
+            ("use_websocket".into(), json!(false)),
+        ]));
+        provider.clone().execute(
+            planned_request(
+                "openai",
+                Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
+            ),
+            routed_context(ROUTE_KEY_A, Sub2apiUser, None, None, scope(owner)),
+        )
+    };
+    for (user, key, session, account) in [
+        (42, 7, None, "acct_subagent_a"),
+        (42, 7, Some("session-a"), "acct_subagent_a"),
+        (42, 8, Some("session-b"), "acct_subagent_a"),
+        (43, 9, Some("session-a"), "acct_subagent_b"),
+        (43, 9, None, "acct_subagent_b"),
+    ] {
+        let response = execute(user, key, session, account).await.unwrap();
+        assert_eq!(response.metadata().provider_account_id().as_str(), account);
+    }
+    assert_eq!(affinity.binding_count(), 2);
+    for (user, owner) in [(0, "acct_subagent_a"), (42, "acct_subagent_b")] {
+        let error = execute(user, 7, None, owner).await.err().unwrap();
+        assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+        assert!(error.retry_is_prohibited());
+    }
+    let child = ProtocolPayload::json_object(
+        "openai",
+        json!({"model":"gpt-5.4","input":"child"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    )
+    .unwrap()
+    .with_context(Map::from_iter([
+        ("parent_thread_id".into(), json!("parent")),
+        ("sub2api_user_id".into(), json!(44)),
+        ("sub2api_key_id".into(), json!(1)),
+        ("use_websocket".into(), json!(false)),
+    ]));
+    let error = provider
+        .clone()
+        .execute(
+            planned_request(
+                "openai",
+                Operation::Generate(GenerateRequest::from_protocol_payload(child)),
+            ),
+            routed_context(
+                ROUTE_KEY_A,
+                Sub2apiUser,
+                None,
+                None,
+                scope("acct_subagent_a"),
+            ),
+        )
+        .await
+        .err()
+        .expect("a child cannot create a user binding");
+    assert_eq!(
+        error.client_visible_upstream_error().unwrap().code(),
+        Some("session_route_missing")
+    );
+    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    assert!(error.retry_is_prohibited());
+    let foreign = GenerateRequest::from_protocol_payload(
+        ProtocolPayload::json_object(
+            "openai",
+            json!({"model":"gpt-5.4", "input":"continue"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .unwrap()
+        .with_context(Map::from_iter([
+            ("session_id".into(), json!("session-a")),
+            ("sub2api_user_id".into(), json!(42)),
+            ("sub2api_key_id".into(), json!(7)),
+        ])),
+    )
+    .with_provider_session_state(
+        ProviderSessionState::new(
+            "openai",
+            json!({
+                "account_id": "acct_subagent_a", "sub2api_user": 43,
+                "continuation_scope": "persisted"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+        .unwrap(),
+    );
+    let error = provider
+        .clone()
+        .execute(
+            planned_request("openai", Operation::Generate(foreign)),
+            routed_context(
+                ROUTE_KEY_A,
+                Sub2apiUser,
+                None,
+                None,
+                scope("acct_subagent_a"),
+            ),
+        )
+        .await
+        .err()
+        .expect("another user's state must not be reused");
+    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    assert!(error.retry_is_prohibited());
+    assert_eq!(affinity.binding_count(), 2);
+}
+
+#[tokio::test]
+async fn routed_sessions_isolate_keys_and_prohibit_transfer_when_scope_or_identity_changes() {
+    use gateway_core::settings::SessionRoutingMode::Locked;
+    let store = Arc::new(MemoryAccountStore::default());
+    for id in ["acct_subagent_a", "acct_subagent_b"] {
+        create_account(&store, id).await;
+    }
+    let server = MockServer::start().await;
+    let affinity = Arc::new(MemorySessionAffinity::default());
+    let provider = provider_with_affinity_and_base_url(&store, affinity.clone(), server.uri());
+    let scope = |account: &str| {
+        let entry = RuntimeAccount::new(ProviderKind::new("openai").unwrap(), BTreeSet::new());
+        Arc::new(FrozenAccountScope::new(
+            Arc::new(RuntimeAccountDirectory::new(BTreeMap::from([(
+                ProviderAccountId::new(account).unwrap(),
+                entry,
+            )]))),
+            ClientRoutingScope::all_accounts(),
+        ))
+    };
+    let session = uuid::Uuid::now_v7().to_string();
+    let execute = |key: &str, owner: &str, seed: &str, version: &str| {
+        let configuration = OpaqueProviderData::new(
+            json!({
+                "client": "cli", "platform": "linux", "versionMode": "fixed",
+                "codexVersion": version, "installationSeed": seed
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        let profile = provider.resolve_request_profile(&configuration).unwrap();
+        provider.clone().execute(
+            planned_request(
+                "openai",
+                turn_request(&session, &uuid::Uuid::new_v4().to_string()),
+            ),
+            routed_context(key, Locked, Some(profile), None, scope(owner)),
+        )
+    };
+    for (key, account, version) in [
+        (ROUTE_KEY_A, "acct_subagent_a", "1.0.0"),
+        (ROUTE_KEY_B, "acct_subagent_b", "1.0.0"),
+        (ROUTE_KEY_A, "acct_subagent_a", "1.1.0"),
+    ] {
+        let response = execute(key, account, KEY_INSTALLATION_SEED, version)
+            .await
+            .unwrap();
+        assert_eq!(response.metadata().provider_account_id().as_str(), account);
+    }
+    assert_eq!(affinity.binding_count(), 2);
+    for (owner, seed, code) in [
+        (
+            "acct_subagent_b",
+            KEY_INSTALLATION_SEED,
+            "session_migration_blocked",
+        ),
+        (
+            "acct_subagent_a",
+            "5b11bc82-c666-417d-b9ff-2a34fd040385",
+            "session_outbound_identity_mismatch",
+        ),
+    ] {
+        let error = execute(ROUTE_KEY_A, owner, seed, "1.0.0")
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+        assert!(error.retry_is_prohibited());
+        assert_eq!(
+            error.client_visible_upstream_error().unwrap().code(),
+            Some(code)
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn routed_sessions_block_identity_rewrite_before_http_or_websocket_dial() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_subagent_a").await;
+    let server = MockServer::start().await;
+    let provider = provider_with_base_url(&store, server.uri());
+    for websocket in [false, true] {
+        let session = uuid::Uuid::now_v7().to_string();
+        let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object(
+                "openai",
+                json!({"model":"gpt-5.4", "input":"hello"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap()
+            .with_context(Map::from_iter([
+                ("use_websocket".into(), json!(websocket)),
+                ("session_id".into(), json!(session)),
+            ])),
+        ));
+        let rewrite = super::outbound::OutboundMiddleware(Arc::new(move |request| {
+            assert_eq!(
+                matches!(
+                    request.target,
+                    gateway_core::engine::middleware::outbound::Target::WebSocket { .. }
+                ),
+                websocket
+            );
+            request
+                .headers
+                .retain(|h| !h.name().eq_ignore_ascii_case("x-codex-installation-id"));
+            Ok(())
+        }));
+        let ctx = routed_context(
+            ROUTE_KEY_A,
+            gateway_core::settings::SessionRoutingMode::Locked,
+            None,
+            Some(Arc::new(rewrite)),
+            contract_account_scope(),
+        );
+        let mut stream = provider
+            .clone()
+            .execute(planned_request("openai", operation), ctx)
+            .await
+            .unwrap();
+        let mut rejected = false;
+        while let Some(event) = stream.next().await {
+            if let Err(error) = event {
+                assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+                assert!(error.retry_is_prohibited());
+                rejected = true;
+                break;
+            }
+        }
+        assert!(rejected);
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn routed_sessions_reject_conflicts_and_only_adopt_an_authorized_native_binding() {
+    use gateway_core::settings::{OpenAiRequestSettings, SessionRouting, SessionRoutingMode};
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_subagent_a").await;
+    let server = MockServer::start().await;
+    let affinity = Arc::new(MemorySessionAffinity::default());
+    let provider = provider_with_affinity_and_base_url(&store, affinity.clone(), server.uri());
+    let execute = |key: &str, enabled: bool, adopt: bool, op| {
+        let request = RequestAttemptContext::new(
+            ModelRequestId::new("req_adopt").unwrap(),
+            ClientApiKeyId::new(key).unwrap(),
+        )
+        .with_openai_request_settings(OpenAiRequestSettings {
+            session_routing: enabled.then(|| SessionRouting {
+                mode: SessionRoutingMode::Locked,
+                client_key_ids: vec![key.to_owned()],
+                creation_minutes: 0,
+                renewal_minutes: 0,
+                queue_minutes: 0,
+                adopt_existing: adopt,
+                require_installation: true,
+            }),
+            ..Default::default()
+        });
+        provider.clone().execute(
+            planned_request("openai", op),
+            context_for_request(request, CancellationToken::new()),
+        )
+    };
+    let conflict = Operation::Generate(GenerateRequest::from_protocol_payload(
+        ProtocolPayload::json_object(
+            "openai",
+            json!({
+                "model":"gpt-5.4","input":"hello","client_metadata":{"session_id":"other"}
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+        .unwrap()
+        .with_context(Map::from_iter([("session_id".into(), json!("original"))])),
+    ));
+    let failure = execute(ROUTE_KEY_A, true, true, conflict)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(failure.kind(), ProviderErrorKind::InvalidRequest);
+    assert!(failure.retry_is_prohibited());
+    assert_eq!(affinity.binding_count(), 0);
+    let op = || turn_request("original", &uuid::Uuid::new_v4().to_string());
+    let original = execute(ROUTE_KEY_A, false, false, op())
+        .await
+        .unwrap()
+        .metadata()
+        .provider_account_id()
+        .clone();
+    for (key, adopt, code) in [
+        (ROUTE_KEY_A, false, "session_adoption_required"),
+        (ROUTE_KEY_B, true, "session_route_missing"),
+    ] {
+        let error = execute(key, true, adopt, op()).await.err().unwrap();
+        assert_eq!(
+            error.client_visible_upstream_error().unwrap().code(),
+            Some(code)
+        );
+    }
+    for adopt in [true, false] {
+        if !adopt {
+            drop(execute(ROUTE_KEY_A, false, false, op()).await.unwrap());
+        }
+        assert_eq!(
+            execute(ROUTE_KEY_A, true, adopt, op())
+                .await
+                .unwrap()
+                .metadata()
+                .provider_account_id(),
+            &original
+        );
+    }
+    store.set_enabled(&original, false).await.unwrap();
+    create_account(&store, "acct_subagent_b").await;
+    let fail = execute(ROUTE_KEY_A, true, true, op()).await.err().unwrap();
+    assert!(fail.retry_is_prohibited());
+    assert_eq!(fail.send_state(), UpstreamSendState::NotSent);
+    assert_eq!(affinity.binding_count(), 1);
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn routed_sessions_key_and_session_preferences_have_distinct_ownership() {
+    use gateway_core::settings::SessionRoutingMode::{Key, Locked, Session};
+    for (mode, count) in [(Key, 1), (Session, 2), (Locked, 0)] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_subagent_a").await;
+        let affinity = Arc::new(MemorySessionAffinity::default());
+        let server = MockServer::start().await;
+        let provider = provider_with_affinity_and_base_url(&store, affinity.clone(), server.uri());
+        for session in ["old-session", "00000000-0000-7000-8000-000000000001"] {
+            let result = provider
+                .clone()
+                .execute(
+                    planned_request("openai", turn_request(session, session)),
+                    routed_context(ROUTE_KEY_A, mode, None, None, contract_account_scope()),
+                )
+                .await;
+            if mode == Locked {
+                let error = result.err().unwrap();
+                assert_eq!(
+                    error.client_visible_upstream_error().unwrap().code(),
+                    Some("session_route_missing")
+                );
+            } else {
+                drop(result.unwrap());
+            }
+        }
+        assert_eq!(affinity.binding_count(), count);
+        let unscoped = provider
+            .clone()
+            .execute(
+                planned_request("openai", turn_request("old-unscoped", "unscoped")),
+                routed_context("key_other", mode, None, None, contract_account_scope()),
+            )
+            .await
+            .unwrap();
+        drop(unscoped);
+        assert_eq!(affinity.binding_count(), count + 1);
+    }
+}
+
 #[tokio::test]
 async fn disabled_account_blocks_only_bound_sessions_until_reenabled() {
     use gateway_core::account::{AccountAffinity, AccountSelectionPolicy, RotationStrategy};

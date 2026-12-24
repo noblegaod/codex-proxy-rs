@@ -4,7 +4,10 @@ mod admission;
 mod contract;
 mod delivery;
 mod drain;
+mod live;
 pub use delivery::ResponseCommit;
+pub(super) use live::LiveRequest;
+pub use live::{LiveRequestSnapshot, LiveSnapshot};
 mod failure;
 pub use contract::{
     AuthenticatedClient, ClientApiKeyUsageSink, ClientAuthenticationError, ClientKeyVerifier,

@@ -43,6 +43,8 @@ export interface AccountOAuthStartResponse {
 }
 
 export interface AccountImportSettings {
+  createOnly?: boolean
+  importSource?: string
   platformIcon?: string
   name?: string
   notes?: string
@@ -77,10 +79,43 @@ interface AccountOAuthStartParam {
 }
 
 interface AccountOAuthCompleteParam {
+  requireSameIdentity?: boolean
   settings?: AccountImportSettings
   provider: string
   flowId: string
   callbackUrl: string
+}
+
+export interface Inspection {
+  at: string
+  result: string
+  source: string
+  models: number
+}
+
+export interface InspectionState {
+  enabled: boolean
+  nextAt: string | null
+  pending: string | null
+  failures: number
+  history: Inspection[]
+}
+
+export function getInspections(options: RequestOptions = {}) {
+  return request<Record<string, InspectionState>>({
+    url: '/api/admin/accounts/inspections',
+    method: 'GET',
+    ...options,
+  })
+}
+
+export function runInspection(accountId: string, action: 'enable' | 'pause' | 'inspect') {
+  return request<boolean>({
+    url: '/api/admin/accounts/inspections',
+    method: 'POST',
+    data: { accountId, action },
+    timeout: 25_000,
+  })
 }
 
 interface AccountExportParam {

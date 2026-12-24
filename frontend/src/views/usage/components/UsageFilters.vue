@@ -27,6 +27,10 @@ const fieldOptions = computed(() => [
     label: t('usage.filters.keyName'),
   },
   {
+    value: 'sub2api',
+    label: 'Sub2API',
+  },
+  {
     value: 'account',
     label: t('usage.filters.account'),
   },
@@ -43,7 +47,7 @@ const fieldOptions = computed(() => [
       <ZSelect v-model="field" :options="fieldOptions" :aria-label="t('usage.filters.fieldLabel')" />
       <ZInput
         v-model="value"
-        :placeholder="t('usage.filters.enterFilterValue')"
+        :placeholder="field === 'sub2api' ? 'U42  ·  K7  ·  S0123456789ab' : t('usage.filters.enterFilterValue')"
         :aria-label="t('usage.filters.valueLabel')"
         class="w-full"
       >

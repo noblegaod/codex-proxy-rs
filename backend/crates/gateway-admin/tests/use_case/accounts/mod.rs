@@ -91,6 +91,7 @@ pub(super) struct FakeProviderAdmin {
     quota: Mutex<ProviderQuota>,
     quota_refresh_account: Mutex<Option<(Arc<FakeAccountStore>, AccountRecord)>>,
     current_credential_revision: Mutex<Revision>,
+    pub(super) new_identity: Mutex<Option<gateway_core::account::ProviderAccountIdentity>>,
     reset_credit_commands: Mutex<Vec<ConsumeProviderResetCredit>>,
     reset_credits: Mutex<Vec<gateway_admin::model::provider_credentials::ProviderResetCredit>>,
     reset_credit_failure: Mutex<Option<ProviderAdminErrorKind>>,
@@ -128,6 +129,7 @@ impl FakeProviderAdmin {
             quota: Mutex::new(empty_quota()),
             quota_refresh_account: Mutex::new(None),
             current_credential_revision: Mutex::new(revision(1)),
+            new_identity: Mutex::new(None),
             reset_credit_commands: Mutex::new(Vec::new()),
             reset_credits: Mutex::default(),
             reset_credit_failure: Mutex::default(),
@@ -278,7 +280,7 @@ impl FakeProviderAdmin {
                     .current_credential_revision
                     .lock()
                     .expect("current credential revision"),
-                replacement_identity: None,
+                replacement_identity: self.new_identity.lock().unwrap().clone(),
                 name: account.name.clone(),
                 email: account.email.clone(),
                 plan_type: account.plan_type.clone(),
@@ -3796,6 +3798,7 @@ pub(super) fn account_record(kind: &str) -> AccountRecord {
     let now = Utc::now();
     AccountRecord {
         quota_paused: false,
+        import_source: None,
         quota_settings: Default::default(),
         auto_use_quota_credits: false,
         outbound_proxy_id: None,
@@ -4160,6 +4163,8 @@ fn unsupported() -> ProviderAdminError {
 
 pub(super) fn import_settings() -> gateway_admin::model::accounts::AccountImportSettings {
     gateway_admin::model::accounts::AccountImportSettings {
+        create_only: false,
+        import_source: None,
         platform_icon: None,
         name: None,
         notes: Some("团队备用".to_owned()),

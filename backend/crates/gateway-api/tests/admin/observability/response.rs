@@ -1038,6 +1038,52 @@ pub(super) fn usage_record_with_account(
 }
 
 #[tokio::test]
+async fn live_monitor_requires_admin_and_valid_window_and_disables_cache() {
+    use crate::admin::{AdminTestFixture, AdminTestState};
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode, header},
+    };
+    use gateway_api::admin::observability;
+    use tower::ServiceExt as _;
+
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let app = observability::router::<AdminTestState>().with_state(fixture.state());
+    for (query, cookie, expected) in [
+        ("", "", StatusCode::UNAUTHORIZED),
+        (
+            "?minutes=0",
+            "cpr_session=valid-session",
+            StatusCode::BAD_REQUEST,
+        ),
+        ("?minutes=15", "cpr_session=valid-session", StatusCode::OK),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/admin/operations/live{query}"))
+                    .header("x-request-id", "req_monitor")
+                    .header(header::COOKIE, cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        if expected == StatusCode::OK {
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            let body = to_bytes(response.into_body(), 4096).await.unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert!(json["data"]["observedAt"].is_i64());
+            assert_eq!(json["data"]["requests"], serde_json::json!([]));
+            assert_eq!(json["data"]["truncated"], false);
+        }
+    }
+}
+
+#[tokio::test]
 async fn usage_route_should_forward_record_text_filters() {
     use axum::{
         body::Body,
@@ -1054,7 +1100,7 @@ async fn usage_route_should_forward_record_text_filters() {
         .with_state(fixture.state())
         .oneshot(
             Request::builder()
-                .uri("/api/admin/usage/records?model=%20coding%20&clientApiKeyName=%20Key%20%25%20&accountSearch=%20alice%40%20")
+                .uri("/api/admin/usage/records?model=%20coding%20&clientApiKeyName=%20Key%20%25%20&accountSearch=%20alice%40%20&sub2apiActor=U42")
                 .header(header::COOKIE, "cpr_session=valid-session")
                 .header("x-request-id", "req_usage_other_outcome")
                 .body(Body::empty())
@@ -1069,6 +1115,7 @@ async fn usage_route_should_forward_record_text_filters() {
     assert_eq!(filter.client_api_key_name.as_deref(), Some("Key %"));
     assert_eq!(filter.model_contains.as_deref(), Some("coding"));
     assert_eq!(filter.provider_account_search.as_deref(), Some("alice@"));
+    assert_eq!(filter.sub2api_actor.as_deref(), Some("U42"));
     assert!(filter.client_api_key_ref.is_none());
     assert!(filter.provider_account_ref.is_none());
 }
@@ -1119,6 +1166,8 @@ async fn usage_route_projects_request_facts_and_billing() {
             upstream_status_code: None,
             outcome: gateway_admin::model::observability::RequestOutcome::Succeeded,
             client_api_key_name: Some("Production".to_owned()),
+            sub2api_actor: Some("U42 / K7".into()),
+            sub2api_session: Some("0123456789ab".into()),
             id: "request_endpoint".to_owned(),
             endpoint: "/v1/responses".to_owned(),
             client_transport: "websocket".to_owned(),
@@ -1295,6 +1344,8 @@ async fn usage_route_projects_request_facts_and_billing() {
         "The upstream service is temporarily unavailable."
     );
     assert_eq!(value["data"]["items"][0]["clientApiKeyName"], "Production");
+    assert_eq!(value["data"]["items"][0]["sub2apiActor"], "U42 / K7");
+    assert_eq!(value["data"]["items"][0]["sub2apiSession"], "0123456789ab");
     assert_eq!(value["data"]["items"][0]["accountNotes"], "Team workspace");
     assert_eq!(
         value["data"]["items"][0]["accountPlanType"],

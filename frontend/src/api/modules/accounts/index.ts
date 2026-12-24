@@ -4,8 +4,10 @@ export {
   exportAccounts,
   getAccountImportTask,
   getAccountImportTasks,
+  getInspections,
   importAccounts,
   refreshAccount,
+  runInspection,
   startAccountOAuth,
   stopAccountImportTask,
 } from './credentials'
@@ -20,6 +22,8 @@ export type {
   AccountOAuthCompleteResponse,
   AccountOAuthStartResponse,
   ImportItemStatus,
+  Inspection,
+  InspectionState,
 } from './credentials'
 
 export {

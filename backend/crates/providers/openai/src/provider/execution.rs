@@ -54,6 +54,13 @@ impl CodexProvider {
         if history_protocol == HistoryProtocol::Chat {
             upstream.apply_response_exclusion_defaults();
         }
+        if lease.is_locked() {
+            crate::request_identity::validate_locked_session(
+                generate.protocol_payload().body(),
+                generate.protocol_payload().context(),
+                &middleware_headers,
+            )?;
+        }
         upstream.client_account_follow_only = crate::request_identity::follows_session_with_headers(
             generate.protocol_payload().body(),
             generate.protocol_payload().context(),
@@ -68,8 +75,11 @@ impl CodexProvider {
         let native_scope = processed.checked_native_continuation_scope(&context, direct_model)?;
         let mut upstream_request = processed.upstream;
         upstream_request.client_api_key_id = Some(context.client_api_key_ref().as_str().to_owned());
-        let session_transport_key =
-            derive_codex_transport_key(&upstream_request, context.client_api_key_ref());
+        let session_transport_key = derive_codex_transport_key(
+            &upstream_request,
+            context.client_api_key_ref(),
+            processed.sub2api_user,
+        );
         let previous_session = processed.previous_session;
         let reviewer_model = (direct_model
             || guardian::is_reviewer(&generate)
@@ -124,6 +134,9 @@ impl CodexProvider {
                         .as_ref()
                         .is_some_and(|identity| Some(identity) != oauth_identity.as_ref())
             });
+        if state_owner_cross_account && lease.is_locked() {
+            return Err(ProviderError::session_migration_blocked());
+        }
         let has_explicit_state_owner = context.account_state_owner().is_some()
             || previous_session.is_some()
             || native_owner.is_some();
@@ -207,6 +220,27 @@ impl CodexProvider {
             lease.account_id(),
             lease.installation_id(),
         );
+        if lease.is_locked() {
+            if context
+                .openai_request_settings()
+                .session_routing
+                .as_ref()
+                .is_some_and(|r| r.require_installation)
+                && effective_guardian.is_some_and(|role| role.uses_sampler_transport())
+            {
+                return Err(ProviderError::invalid_request(
+                    "The selected transport cannot send an installation ID.",
+                ));
+            }
+            lease
+                .validate_outbound_identity(
+                    &context,
+                    &client.profile_state().snapshot(),
+                    &installation_id,
+                    &middleware_headers,
+                )
+                .map_err(map_selection_error)?;
+        }
         scope_request_to_account(
             &mut upstream_request,
             &installation_id,
@@ -345,6 +379,7 @@ impl CodexProvider {
         let response_store = upstream_request.store();
         let session_capture =
             (!continuation_requested || previous_session.is_some()).then(|| OpenAiSessionCapture {
+                sub2api_user: processed.sub2api_user,
                 account_id: lease.account_id().as_str().to_owned(),
                 reviewer_model,
                 oauth_identity,
@@ -379,6 +414,7 @@ impl CodexProvider {
                 .authentication()
                 .model_client_for_account(&client, lease.account())
                 .map_err(|error| map_client_error(error, UpstreamSendState::NotSent, None).error)?
+                .with_locked_session(lease.is_locked())
                 .with_routing_affinity(
                     guardian_parent
                         .filter(|_| guardian_role == Some(CodexGuardianRole::Reviewer))
@@ -927,6 +963,8 @@ struct ColdJsonResponse {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct OpenAiSessionState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sub2api_user: Option<i64>,
     pub(super) account_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) reviewer_model: Option<String>,
@@ -949,6 +987,7 @@ pub(super) enum OpenAiContinuationScope {
 }
 
 struct OpenAiSessionCapture {
+    sub2api_user: Option<i64>,
     account_id: String,
     reviewer_model: Option<String>,
     credential_revision: Option<u64>,
@@ -991,6 +1030,7 @@ fn encode_openai_session_capture(
         ));
     };
     encode_openai_session_state(OpenAiSessionState {
+        sub2api_user: capture.sub2api_user,
         account_id: capture.account_id.clone(),
         reviewer_model: capture.reviewer_model.clone(),
         credential_revision: capture.credential_revision,

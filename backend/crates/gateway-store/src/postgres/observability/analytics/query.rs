@@ -1333,6 +1333,7 @@ pub(crate) fn push_analytics_filter(
     let text = UsageRecordFilter {
         client_api_key_name: typed.client_api_key_name.take(),
         provider_account_search: typed.provider_account_search.take(),
+        sub2api_actor: typed.sub2api_actor.take(),
         search: typed.search.take(),
         ..Default::default()
     };

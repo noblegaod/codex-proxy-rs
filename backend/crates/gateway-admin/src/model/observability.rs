@@ -157,6 +157,7 @@ impl OtherRequestOutcome {
 /// 用量记录过滤条件
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct UsageFilter {
+    pub sub2api_actor: Option<String>,
     pub client_api_key_name: Option<String>,
     pub provider_account_search: Option<String>,
     pub client_api_key_ref: Option<String>,
@@ -977,6 +978,8 @@ pub struct UsageListRecord {
     pub client_status_code: Option<u16>,
     pub upstream_status_code: Option<u16>,
     pub client_api_key_name: Option<String>,
+    pub sub2api_actor: Option<String>,
+    pub sub2api_session: Option<String>,
     pub id: String,
     pub endpoint: String,
     pub client_transport: String,

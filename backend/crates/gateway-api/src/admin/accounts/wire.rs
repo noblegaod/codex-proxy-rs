@@ -263,6 +263,8 @@ pub struct AccountView {
     pub id: String,
     pub name: String,
     pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub import_source: Option<String>,
     pub provider: String,
     pub groups: Vec<AccountGroupRefView>,
     pub resource_ref: String,

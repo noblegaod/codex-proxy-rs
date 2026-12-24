@@ -123,7 +123,7 @@ impl PgProviderAccountRepository {
         omissions: Option<&gateway_core::account::AccountCatalogOmissions>,
     ) -> StoreResult<Vec<ProviderAccountSummary>> {
         let mut query = sqlx::QueryBuilder::<Postgres>::new(
-            "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
+            "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, import_source, email, upstream_user_id,
                     upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
                     access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
                     credential_observed_at, quota_access_state, quota_evidence,
@@ -221,7 +221,7 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
             return Err(invalid("plugin account page limit must be positive"));
         }
         let rows = sqlx::query(
-            "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
+            "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, import_source, email, upstream_user_id,
                     upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
                     access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
                     credential_observed_at, quota_access_state, quota_evidence,
@@ -780,6 +780,8 @@ async fn replace_account_group_assignments_in_transaction(
 pub(crate) async fn upsert_provider_account_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
     account: &NewProviderAccount,
+    create_only: bool,
+    import_source: Option<&str>,
 ) -> StoreResult<(String, Revision)> {
     account.validate()?;
     let credential_state = account.credential_state;
@@ -797,10 +799,10 @@ pub(crate) async fn upsert_provider_account_in_transaction(
            upstream_account_id, plan_type, authentication_kind, provider_credentials_json, credential_revision,
            has_refresh_token, access_token_expires_at, next_refresh_at, enabled,
            concurrency_limit, weight, model_access_json, credential_state, provider_quota_json,
-           credential_observed_at, quota_access_observed_at, quota_observed_at, created_at, updated_at
+           credential_observed_at, quota_access_observed_at, quota_observed_at, created_at, updated_at, import_source
          ) values (
            $18, $19, $1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, $11, $12, $13,
-           $14, $15, coalesce($20, '{\"mode\":\"all\",\"models\":[]}'::jsonb), $16, null, $17, null, null, now(), greatest(now(), $17)
+           $14, $15, coalesce($20, '{\"mode\":\"all\",\"models\":[]}'::jsonb), $16, null, $17, null, null, now(), greatest(now(), $17), $23
          )
          on conflict (
            provider_kind,
@@ -832,6 +834,7 @@ pub(crate) async fn upsert_provider_account_in_transaction(
            last_error_reason = null,
            last_error_message = null,
            updated_at = greatest(now(), provider_accounts.updated_at, excluded.credential_observed_at)
+         where not $22
          returning id, credential_revision",
     )
     .bind(&account.id)
@@ -855,6 +858,8 @@ pub(crate) async fn upsert_provider_account_in_transaction(
     .bind(proxy_id)
     .bind(account.model_access.as_ref().map(sqlx::types::Json))
     .bind(account.preserve_catalog_etag.is_some())
+    .bind(create_only)
+    .bind(import_source)
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|error| {
@@ -1221,8 +1226,22 @@ pub(super) async fn import_provider_accounts_in_transaction(
     let mut account_ids = Vec::with_capacity(command.accounts.len());
     let mut credential_revisions = std::collections::BTreeMap::new();
     let mut created_ids = BTreeSet::new();
+    let create_only = command.settings.as_ref().is_some_and(|s| s.create_only);
+    let source = command
+        .settings
+        .as_ref()
+        .and_then(|s| s.import_source.as_deref());
+    if source.is_some()
+        && (!create_only
+            || command.accounts.len() != 1
+            || command.settings.as_ref().is_some_and(|s| s.enabled))
+    {
+        return Err(invalid("import source requires one disabled new account"));
+    }
     for account in &command.accounts {
-        let (id, revision) = upsert_provider_account_in_transaction(transaction, account).await?;
+        let (id, revision) =
+            upsert_provider_account_in_transaction(transaction, account, create_only, source)
+                .await?;
         if revision.get() == 1 {
             created_ids.insert(id.clone());
         }
@@ -1354,7 +1373,7 @@ impl PgProviderAccountRepository {
             .map(AccountGroupId::as_str)
             .collect::<Vec<_>>();
         let rows = sqlx::query(
-            "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
+            "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, import_source, email, upstream_user_id,
                     upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
                     access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
                     credential_observed_at, quota_access_state, quota_evidence,

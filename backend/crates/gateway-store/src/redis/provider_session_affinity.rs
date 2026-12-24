@@ -25,8 +25,14 @@ const CURSOR_TTL_MILLIS: u64 = 24 * 60 * 60 * 1000;
 const ADMIT_ACCOUNT_SCRIPT: &str = r#"
 if ARGV[2] ~= '' and (redis.call('GET', KEYS[1]) or '') ~= ARGV[1] then return 0 end
 if ARGV[4] ~= '' and (redis.call('GET', KEYS[#KEYS]) or '0') ~= ARGV[4] then return 0 end
-if ARGV[2] ~= '' then redis.call('PSETEX', KEYS[1], ARGV[3], ARGV[2]) end
-if ARGV[4] ~= '' then redis.call('PSETEX', KEYS[#KEYS], ARGV[6], ARGV[5]) end
+if ARGV[2] ~= '' then
+  local ttl, interval = tonumber(ARGV[3]), tonumber(ARGV[5])
+  if ARGV[1] ~= ARGV[2] or interval == 0 or
+     (interval < ttl and redis.call('PTTL', KEYS[1]) <= ttl - interval) then
+    redis.call('PSETEX', KEYS[1], ttl, ARGV[2])
+  end
+end
+if ARGV[4] ~= '' then redis.call('PSETEX', KEYS[#KEYS], ARGV[7], ARGV[6]) end
 return 1
 "#;
 
@@ -35,6 +41,8 @@ return 1
 struct BindingRecord {
     account_id: String,
     revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
 }
 
 impl BindingRecord {
@@ -42,6 +50,7 @@ impl BindingRecord {
         serde_json::to_string(&Self {
             account_id: binding.account_id().as_str().to_owned(),
             revision: binding.revision().to_owned(),
+            identity: binding.identity().map(|id| id.expose_to_store().to_owned()),
         })
         .map_err(|_| provider_invalid("encode provider session binding"))
     }
@@ -51,7 +60,11 @@ impl BindingRecord {
             .map_err(|_| provider_invalid("decode provider session binding"))?;
         let account = ProviderAccountId::new(record.account_id)
             .map_err(|_| provider_invalid("decode provider session binding account"))?;
-        ProviderSessionBinding::new(account, record.revision)
+        let identity = record
+            .identity
+            .map(ProviderSessionAffinityKey::try_new)
+            .transpose()?;
+        Ok(ProviderSessionBinding::new(account, record.revision)?.with_identity(identity))
     }
 }
 
@@ -151,15 +164,22 @@ impl ProviderSessionAffinityPort for RedisProviderSessionAffinityRepository {
         admission: ProviderAccountAdmission<'a>,
     ) -> futures::future::BoxFuture<'a, Result<bool, ProviderStoreError>> {
         Box::pin(async move {
+            let session_renewal = admission
+                .session()
+                .map_or(0, |claim| claim.renewal_interval.as_millis() as u64);
             let script = redis::Script::new(ADMIT_ACCOUNT_SCRIPT);
             let mut invocation = script.prepare_invoke();
             if let Some(claim) = admission.session() {
-                let binding = match claim.expected.filter(|b| b.account_id() == claim.account) {
+                let binding = match claim
+                    .expected
+                    .filter(|b| b.account_id() == claim.account && b.identity() == claim.identity)
+                {
                     Some(existing) => existing.clone(),
                     None => ProviderSessionBinding::new(
                         claim.account.clone(),
                         uuid::Uuid::new_v4().simple().to_string(),
-                    )?,
+                    )?
+                    .with_identity(claim.identity.cloned()),
                 };
                 invocation
                     .key(self.key(provider, claim.key)?)
@@ -182,10 +202,11 @@ impl ProviderSessionAffinityPort for RedisProviderSessionAffinityRepository {
                 invocation
                     .key(self.cursor_key(provider, client_key)?)
                     .arg(cursor)
+                    .arg(session_renewal)
                     .arg(cursor.wrapping_add(1))
                     .arg(CURSOR_TTL_MILLIS);
             } else {
-                invocation.arg("");
+                invocation.arg("").arg(session_renewal);
             }
             invocation
                 .invoke_async(&mut self.connection.clone())

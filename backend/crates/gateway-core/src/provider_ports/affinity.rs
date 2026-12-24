@@ -43,6 +43,7 @@ impl fmt::Debug for ProviderSessionAffinityKey {
 pub struct ProviderSessionBinding {
     account_id: ProviderAccountId,
     revision: String,
+    identity: Option<ProviderSessionAffinityKey>,
 }
 
 impl ProviderSessionBinding {
@@ -59,12 +60,24 @@ impl ProviderSessionBinding {
         Ok(Self {
             account_id,
             revision,
+            identity: None,
         })
     }
 
     #[must_use]
     pub const fn account_id(&self) -> &ProviderAccountId {
         &self.account_id
+    }
+
+    #[must_use]
+    pub fn with_identity(mut self, identity: Option<ProviderSessionAffinityKey>) -> Self {
+        self.identity = identity;
+        self
+    }
+
+    #[must_use]
+    pub const fn identity(&self) -> Option<&ProviderSessionAffinityKey> {
+        self.identity.as_ref()
     }
 
     #[must_use]
@@ -88,6 +101,8 @@ pub struct ProviderSessionClaim<'a> {
     pub expected: Option<&'a ProviderSessionBinding>,
     pub account: &'a ProviderAccountId,
     pub ttl: Duration,
+    pub identity: Option<&'a ProviderSessionAffinityKey>,
+    pub renewal_interval: Duration,
 }
 
 /// 仅成功的内置轮询推进游标；有会话的分配必须同时提交绑定

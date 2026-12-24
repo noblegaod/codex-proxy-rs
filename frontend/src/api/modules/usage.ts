@@ -105,6 +105,8 @@ export interface UsageListRecord extends UsageErrorFacts {
   errorMessage: string | null
   upstreamErrorMessage: string | null
   clientApiKeyName: string | null
+  sub2apiActor?: string
+  sub2apiSession?: string
   id: string
   provider: string | null
   authenticationKind: string | null
@@ -455,6 +457,7 @@ interface PageQuery {
 }
 
 type UsagePageQuery = UsageRangeQuery & PageQuery & {
+  sub2apiActor?: string
   clientApiKeyName?: string
   accountSearch?: string
   model?: string

@@ -7,5 +7,9 @@ pub trait SessionState {
     fn platform_icon_names(
         &self,
     ) -> impl Future<Output = std::io::Result<std::collections::HashSet<String>>> + Send;
+    fn live_requests(
+        &self,
+        since: std::time::SystemTime,
+    ) -> gateway_core::engine::execution::LiveSnapshot;
     fn admin_services(&self) -> &AdminServices;
 }

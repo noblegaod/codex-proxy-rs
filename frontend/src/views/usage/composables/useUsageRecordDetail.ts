@@ -41,7 +41,7 @@ export function useUsageRecordDetail() {
     }
   }
 
-  function open(row: UsageListRecord) {
+  function open(row: Pick<UsageListRecord, 'id' | 'logicalOutcome'>) {
     initialError.value = isErrorUsageRecord(row)
     details.clear()
     replay.value = null

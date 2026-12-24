@@ -31,6 +31,27 @@ pub(crate) struct CodexSessionAffinity {
 }
 
 impl CodexSessionAffinity {
+    // 只更换账号路由键；线程、轮次、会话 ID 与跟随约束仍使用客户端的原始值。
+    pub(crate) fn for_sub2api_user(
+        request: &CodexResponsesRequest,
+        user: i64,
+        client: &ClientApiKeyId,
+    ) -> Option<Self> {
+        // 无会话 ID 的独立请求也能绑定到用户，不能用缓存键替代身份或让子线程首建。
+        session_affinity(
+            "sub2api-user",
+            &user.to_string(),
+            non_empty(request.client_account_session_id.as_deref()),
+            client,
+        )
+        .map(|affinity| {
+            affinity.with_follow_only(
+                request.client_account_follow_only
+                    || non_empty(request.parent_thread_id.as_deref()).is_some(),
+            )
+        })
+    }
+
     pub(crate) fn from_turn_alias(
         turn: ProviderSessionAffinityKey,
         alias: ProviderSessionAlias,
@@ -322,10 +343,20 @@ pub(crate) fn session_affinity_with_headers(
 pub(crate) fn derive_codex_transport_key(
     request: &CodexResponsesRequest,
     client_api_key_id: &ClientApiKeyId,
+    sub2api_user: Option<i64>,
 ) -> Option<ProviderSessionAffinityKey> {
     let (source, anchor) = non_empty(request.client_thread_id.as_deref())
         .map(|thread| ("thread-transport", thread.to_owned()))
         .or_else(|| derive_conversation_anchor(request))?;
+    if let Some(user) = sub2api_user {
+        return session_affinity(
+            "sub2api-transport",
+            &format!("{user}\0{source}\0{anchor}"),
+            None,
+            client_api_key_id,
+        )
+        .map(CodexSessionAffinity::into_key);
+    }
     session_affinity(source, &anchor, None, client_api_key_id).map(CodexSessionAffinity::into_key)
 }
 

@@ -57,10 +57,10 @@ pub(super) struct DesktopArtifact {
     pub etag: &'static str,
 }
 
-// 官方 npm 稳定版本及六个平台依赖，核验于 2026-12-13T11:33:38Z
+// 官方 npm 稳定版本及六个平台依赖，核验于 2026-12-24T02:14:01Z
 pub(super) const CLI_RELEASE: CoreRelease = CoreRelease {
-    version: "0.177.4",
-    verified_at_millis: 1_797_161_618_000,
+    version: "0.180.0",
+    verified_at_millis: 1_798_078_441_000,
 };
 
 // macOS arm64 ZIP；核验于 2026-12-13T11:34:03Z

@@ -75,6 +75,7 @@ fn passthrough_header_name(name: &str, connection_headers: &[String]) -> bool {
         .iter()
         .any(|connection_header| connection_header.eq_ignore_ascii_case(name))
         && !is_transport_managed_request_header(name)
+        && !name.starts_with("x-sub2api-")
         && !is_client_credential_header(name)
 }
 

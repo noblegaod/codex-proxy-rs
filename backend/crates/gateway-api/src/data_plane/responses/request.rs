@@ -36,6 +36,8 @@ pub struct OpenAiRequestHeaders {
     session_id: Option<String>,
     thread_id: Option<String>,
     client_request_id: Option<String>,
+    sub2api_user_id: Option<i64>,
+    sub2api_key_id: Option<i64>,
 
     passthrough_headers: Vec<Value>,
 }
@@ -53,6 +55,8 @@ impl OpenAiRequestHeaders {
                 .or_else(|| header_string(headers, "session_id")),
             thread_id: header_string(headers, "thread-id"),
             client_request_id: header_string(headers, "x-client-request-id"),
+            sub2api_user_id: relay_id(headers, "x-sub2api-user-id"),
+            sub2api_key_id: relay_id(headers, "x-sub2api-key-id"),
             passthrough_headers: passthrough_headers(headers),
         }
     }
@@ -106,12 +110,25 @@ impl OpenAiRequestHeaders {
             "client_request_id",
             self.client_request_id.as_ref(),
         );
+        if let (Some(user), Some(key)) = (self.sub2api_user_id, self.sub2api_key_id) {
+            context.insert("sub2api_user_id".into(), Value::from(user));
+            context.insert("sub2api_key_id".into(), Value::from(key));
+        }
         self.insert_passthrough_headers(&mut context);
         if let Some(use_websocket) = use_websocket {
             context.insert("use_websocket".to_owned(), Value::Bool(use_websocket));
         }
         context
     }
+}
+
+fn relay_id(headers: &HeaderMap, name: &str) -> Option<i64> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok()?;
+    if values.next().is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value.parse::<i64>().ok().filter(|id| *id > 0)
 }
 
 fn insert_protocol_context(context: &mut Map<String, Value>, field: &str, value: Option<&String>) {

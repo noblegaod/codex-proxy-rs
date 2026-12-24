@@ -174,6 +174,7 @@ export interface Account {
   id: string
   name: string
   notes: string | null
+  importSource?: string
   provider: string
   resourceRef: string
   email: string | null

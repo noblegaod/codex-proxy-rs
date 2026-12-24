@@ -33,9 +33,19 @@ export const routes: RouteRecordRaw[] = [
         component: () => import('@/views/dashboard/index.vue'),
       },
       {
+        path: 'monitor',
+        name: 'monitor',
+        component: () => import('@/views/monitor/index.vue'),
+      },
+      {
         path: 'accounts',
         name: 'accounts',
         component: () => import('@/views/accounts/index.vue'),
+      },
+      {
+        path: 'credential-ops',
+        name: 'credential-ops',
+        component: () => import('@/views/credential-ops/index.vue'),
       },
       {
         path: 'proxies',

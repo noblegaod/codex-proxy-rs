@@ -1,9 +1,11 @@
 //! 停机时取消在途执行，等会话交完终态、费用和并发释放后再关闭写入队列
 
+use super::{LiveRequest, LiveSnapshot};
 use crate::{engine::ModelRequestId, lifecycle::CancellationToken};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
+    time::SystemTime,
 };
 
 #[derive(Default)]
@@ -15,7 +17,9 @@ pub(super) struct ExecutionDrain {
 #[derive(Default)]
 struct State {
     closing: bool,
-    active: HashMap<ModelRequestId, CancellationToken>,
+    active: HashMap<ModelRequestId, (CancellationToken, Arc<LiveRequest>)>,
+    recent: VecDeque<(SystemTime, Arc<LiveRequest>)>,
+    evicted_at: Option<SystemTime>,
 }
 
 pub(super) struct ExecutionGuard {
@@ -28,6 +32,7 @@ impl ExecutionDrain {
         self: &Arc<Self>,
         request_id: &ModelRequestId,
         cancellation: &CancellationToken,
+        live: Arc<LiveRequest>,
     ) -> Option<ExecutionGuard> {
         let mut state = self
             .state
@@ -38,12 +43,44 @@ impl ExecutionDrain {
         }
         let previous = state
             .active
-            .insert(request_id.clone(), cancellation.clone());
+            .insert(request_id.clone(), (cancellation.clone(), live));
         debug_assert!(previous.is_none(), "model request IDs must be unique");
         Some(ExecutionGuard {
             drain: Arc::clone(self),
             request_id: request_id.clone(),
         })
+    }
+
+    pub(super) fn snapshot(&self, since: SystemTime) -> LiveSnapshot {
+        // 只在锁内复制引用，逐条读取、序列化时不阻塞登记和退出。
+        let (rows, evicted_at) = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let rows = state
+                .active
+                .values()
+                .map(|(_, row)| Arc::clone(row))
+                .chain(
+                    state
+                        .recent
+                        .iter()
+                        .rev()
+                        .take_while(|(at, _)| *at >= since)
+                        .map(|(_, row)| Arc::clone(row)),
+                )
+                .collect::<Vec<_>>();
+            (rows, state.evicted_at)
+        };
+        LiveSnapshot {
+            requests: rows
+                .iter()
+                .map(|row| row.snapshot())
+                .filter(|row| row.finished_at.is_none() || row.started_at >= since)
+                .collect(),
+            evicted_at,
+        }
     }
 
     pub(super) async fn shutdown(&self) {
@@ -57,7 +94,11 @@ impl ExecutionDrain {
             if state.active.is_empty() {
                 return;
             }
-            state.active.values().cloned().collect::<Vec<_>>()
+            state
+                .active
+                .values()
+                .map(|(cancel, _)| cancel.clone())
+                .collect::<Vec<_>>()
         };
         for cancellation in active {
             cancellation.cancel();
@@ -73,7 +114,13 @@ impl Drop for ExecutionGuard {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.active.remove(&self.request_id);
+        if let Some((_, row)) = state.active.remove(&self.request_id) {
+            row.close();
+            if state.recent.len() >= 2000 {
+                state.evicted_at = state.recent.pop_front().map(|(at, _)| at);
+            }
+            state.recent.push_back((SystemTime::now(), row));
+        }
         if state.closing && state.active.is_empty() {
             drop(state);
             self.drain.drained.cancel();

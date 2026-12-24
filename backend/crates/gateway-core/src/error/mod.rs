@@ -621,6 +621,7 @@ impl ProviderError {
             UpstreamSendState::NotSent,
         )
         .with_retry_prohibited()
+        .with_request_details("session_migration_blocked", None)
         .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
             "The account linked to this session is unavailable. Start a new session.",
             Some("session_migration_blocked".to_owned()),
@@ -671,6 +672,15 @@ impl ProviderError {
         .with_retry_prohibited();
         error.denied_group_feature = Some(feature);
         error
+    }
+
+    /// 仅持久化由本地校验明确声明的静态错误码，不从上游正文提取。
+    pub(crate) fn local_request_code(&self) -> Option<&'static str> {
+        self.failure_observation
+            .as_ref()?
+            .invalid_request_details
+            .as_ref()
+            .map(|details| details.code)
     }
 
     /// 附加合法上游状态码

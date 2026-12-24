@@ -15,7 +15,7 @@ interface UseUsageRecordsTableOptions {
   errorOrigin: Readonly<Ref<UsageErrorOrigin | 'all'>>
 }
 
-export type UsageRecordFilterField = 'key' | 'account' | 'model'
+export type UsageRecordFilterField = 'key' | 'account' | 'model' | 'sub2api'
 
 export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   const filterField = shallowRef<UsageRecordFilterField>('key')
@@ -23,6 +23,9 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   const filterParams = computed(() => {
     const value = filterValue.value.trim() || undefined
     return {
+      sub2apiActor: filterField.value === 'sub2api'
+        ? value
+        : undefined,
       clientApiKeyName: filterField.value === 'key'
         ? value
         : undefined,
@@ -73,6 +76,7 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   function filterChanged() {
     const filter = filterParams.value
     return tableParams.clientApiKeyName !== filter.clientApiKeyName
+      || tableParams.sub2apiActor !== filter.sub2apiActor
       || tableParams.accountSearch !== filter.accountSearch
       || tableParams.model !== filter.model
   }

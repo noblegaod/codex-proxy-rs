@@ -436,9 +436,10 @@ impl DefaultExecutionService {
     ) -> Result<StartedExecution, GatewayError> {
         let request_id = request_id.map_or_else(new_request_id, Ok)?;
         // 路由或准入失败也要写入拒绝记录，执行启动后由会话接管登记
+        let live = Arc::new(super::LiveRequest::new(&request, &request_id, started_at));
         let mut drain_guard = Some(
             self.drain
-                .register(&request_id, &authorization.cancellation)
+                .register(&request_id, &authorization.cancellation, Arc::clone(&live))
                 .ok_or_else(|| gateway_error_from_engine(&EngineError::Cancelled))?,
         );
         let account_group_ids = authorization
@@ -533,7 +534,7 @@ impl DefaultExecutionService {
                 None
             };
             if request_policy.is_some() {
-                start_guard = Some(self.prepare_execution_start(&request, &request_id, &mut authorization).await?);
+                start_guard = Some(self.prepare_execution_start(&request, &request_id, &mut authorization, &live.key_wait).await?);
             }
             let mut routing_context = RoutingContext::default();
             if let Some(provider) = authorization.required_provider.clone() {
@@ -739,7 +740,7 @@ impl DefaultExecutionService {
             }
             let guard = match start_guard.take() {
                 Some(guard) => guard,
-                None => self.prepare_execution_start(&request, &request_id, &mut authorization).await?,
+                None => self.prepare_execution_start(&request, &request_id, &mut authorization, &live.key_wait).await?,
             };
             let execution_effects = authorization
                 .graph
@@ -747,6 +748,7 @@ impl DefaultExecutionService {
                 .map(|graph| Arc::clone(&graph.effects));
             let extensions =
                 CoordinationExtensions::new(continuation, request_observation.clone())
+                    .with_live(Arc::clone(&live))
                     .with_provider_denial(request.client.provider_denial.take())
                     .with_session_protection(session_protection)
                     .with_response_control(authorization.response_control.clone())
@@ -778,6 +780,9 @@ impl DefaultExecutionService {
             .await
         }
         .await;
+        if let Err(error) = &result {
+            live.reject(error.kind().as_str());
+        }
         if drain_guard.is_some()
             && let Err(error) = &result
         {
@@ -828,6 +833,7 @@ impl DefaultExecutionService {
         request: &PendingStartExecution,
         request_id: &ModelRequestId,
         authorization: &mut AuthorizedExecution,
+        budget: &ConcurrencyWaitBudget,
     ) -> Result<ExecutionStartGuard, GatewayError> {
         let (admission, admission_decision_ms) = if authorization.nested.is_some() {
             let permit = authorization.nested_permit.take().ok_or_else(|| {
@@ -841,6 +847,7 @@ impl DefaultExecutionService {
             let admission_started_at = Instant::now();
             let admission = self
                 .acquire_client_admission(
+                    budget,
                     &request.client,
                     request_id,
                     authorization.deadline_at,
@@ -920,10 +927,17 @@ impl DefaultExecutionService {
                 .or_else(|| plan.candidates().first())
                 .map(|candidate| candidate.provider()),
         };
-        let provider_observation =
+        let mut provider_observation =
             observation_provider.map_or_else(Default::default, |candidate| {
                 providers.request_observation(candidate, &operation, client.policy.key_id())
             });
+        if let Operation::Generate(request) = &operation
+            && request.protocol_payload().protocol() == gateway_protocol::openai::OPENAI_PROTOCOL
+        {
+            provider_observation.continuation.sub2api_actor = plan
+                .openai_request_settings()
+                .sub2api_actor(client.policy.key_id(), request.protocol_payload().context());
+        }
         // 纯协议事实不依赖候选顺序，Provider 仅补充所属会话的旧配置和恢复关联
         let observation = match &operation {
             Operation::Generate(request) => {
@@ -1363,6 +1377,7 @@ impl DefaultExecutionService {
 
     async fn acquire_client_admission(
         &self,
+        budget: &ConcurrencyWaitBudget,
         client: &AuthenticatedClient,
         request_id: &ModelRequestId,
         deadline_at: Deadline,
@@ -1371,9 +1386,8 @@ impl DefaultExecutionService {
         let policy = client.snapshot.client_queue_policy();
         let limits = client.policy.limits();
         let key = client.policy.key_id();
-        let budget = ConcurrencyWaitBudget::default();
         let mut waiting =
-            CapacityWait::new(&self.admission_waiting, policy, deadline_at.at(), &budget);
+            CapacityWait::new(&self.admission_waiting, policy, deadline_at.at(), budget);
         let mut admission = AdmissionLease {
             port: Arc::clone(&self.admissions),
             diagnostics: self.diagnostics.clone(),
@@ -1647,6 +1661,10 @@ impl DefaultExecutionService {
 }
 
 impl ExecutionService for DefaultExecutionService {
+    fn live_requests(&self, since: SystemTime) -> super::LiveSnapshot {
+        self.drain.snapshot(since)
+    }
+
     fn request_settings(&self) -> Option<RequestSettings> {
         self.snapshots.acquire().ok().map(RequestSettings::new)
     }

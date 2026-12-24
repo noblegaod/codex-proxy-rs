@@ -28,6 +28,8 @@ pub(super) struct RequestObservation {
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RequestContext {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sub2api_actor: Option<String>,
     config_revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     client_api_key_name_snapshot: Option<String>,
@@ -163,6 +165,10 @@ impl RequestObservation {
         validate_integers([Some(request.config_revision), request.admission_decision_ms])?;
         let observation = Self {
             request: Some(RequestContext {
+                sub2api_actor: request
+                    .continuation
+                    .sub2api_actor
+                    .map(|(user, key)| format!("U{user} / K{key}")),
                 config_revision: request.config_revision,
                 client_api_key_name_snapshot: request.client_api_key_name_snapshot.clone(),
                 protocol: request.protocol.clone(),

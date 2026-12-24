@@ -743,6 +743,7 @@ pub struct CodexBackendClient {
     pub(in crate::transport) websocket_origin_key: String,
     pub(in crate::transport) outbound_proxy: Option<gateway_core::account::OutboundProxy>,
     pub(in crate::transport) egress_key: String,
+    pub(in crate::transport) locked_session: bool,
     pub(in crate::transport) middleware_headers: Vec<MiddlewareHeader>,
     pub(in crate::transport) outbound_middleware:
         Option<gateway_core::engine::middleware::outbound::Pipeline>,
@@ -777,6 +778,7 @@ impl CodexBackendClient {
             websocket_origin_key: websocket_origin_key(&base_url),
             outbound_proxy: None,
             egress_key: String::new(),
+            locked_session: false,
             middleware_headers: Vec::new(),
             outbound_middleware: None,
             base_url,

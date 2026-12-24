@@ -7,9 +7,9 @@
 
 多平台自托管多账号 AI 网关
 
-[![CI](https://github.com/zyycn/codex-proxy-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/zyycn/codex-proxy-rs/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/zyycn/codex-proxy-rs?display_name=tag&style=flat-square)](https://github.com/zyycn/codex-proxy-rs/releases)
-[![GHCR](https://img.shields.io/badge/GHCR-codex--proxy--rs-2496ED?logo=docker&logoColor=white&style=flat-square)](https://github.com/zyycn/codex-proxy-rs/pkgs/container/codex-proxy-rs)
+[![CI](https://github.com/noblegaod/codex-proxy-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/noblegaod/codex-proxy-rs/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/noblegaod/codex-proxy-rs?display_name=tag&style=flat-square)](https://github.com/noblegaod/codex-proxy-rs/releases)
+[![GHCR](https://img.shields.io/badge/GHCR-codex--proxy--rs-2496ED?logo=docker&logoColor=white&style=flat-square)](https://github.com/noblegaod/codex-proxy-rs/pkgs/container/codex-proxy-rs)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square)](LICENSE)
 
 [快速预览](#快速预览) · [快速开始](#快速开始) · [赞助商](#-赞助商) · [文档](#文档) · [贡献者](#贡献者) · [Star History](#star-history) · [社区](#社区) · [支持项目](#支持项目) · [许可证](#许可证)
@@ -32,12 +32,12 @@
 在已安装 Docker Engine、Docker Compose Plugin、curl 和 OpenSSL 的 Linux amd64/arm64 主机上运行
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zyycn/codex-proxy-rs/main/deploy/install.sh -o install.sh && bash install.sh
+curl -fsSL https://raw.githubusercontent.com/noblegaod/codex-proxy-rs/main/deploy/install.sh -o install.sh && bash install.sh
 ```
 
 首次安装后，从部署主机访问 `http://127.0.0.1:8080`，用脚本输出的管理员账号和密码登录。按[客户端配置](deploy/README.md#客户端配置)添加上游账号、创建 Client Key 并接入客户端
 
-[安装脚本选项](deploy/README.md#安装脚本选项) · [macOS 发行包](https://github.com/zyycn/codex-proxy-rs/releases) · [Windows 安装](deploy/README.md#windows-二进制部署) · [已有部署升级](deploy/README.md#镜像升级与源码构建)
+[安装脚本选项](deploy/README.md#安装脚本选项) · [macOS 发行包](https://github.com/noblegaod/codex-proxy-rs/releases) · [Windows 安装](deploy/README.md#windows-二进制部署) · [已有部署升级](deploy/README.md#镜像升级与源码构建)
 
 ## 💗 赞助商
 

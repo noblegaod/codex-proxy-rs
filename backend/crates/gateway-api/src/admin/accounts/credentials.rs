@@ -41,6 +41,10 @@ fn parse_provider(value: &str) -> Result<ProviderKind, WireValidationError> {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountImportSettingsRequest {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub create_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub import_source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform_icon: Option<String>,
     pub name: Option<String>,
@@ -55,6 +59,17 @@ pub struct AccountImportSettingsRequest {
 
 impl AccountImportSettingsRequest {
     fn validate(&self) -> Result<(), WireValidationError> {
+        if let Some(source) = &self.import_source
+            && (!self.create_only
+                || self.enabled
+                || source.is_empty()
+                || source.len() > 300
+                || !source
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".:-_[]".contains(&b)))
+        {
+            return Err(WireValidationError::new("importSource"));
+        }
         if let Some(name) = &self.name {
             validate_account_name(name.trim())?;
         }
@@ -69,6 +84,8 @@ impl AccountImportSettingsRequest {
         self,
     ) -> Result<gateway_admin::model::accounts::AccountImportSettings, WireValidationError> {
         Ok(gateway_admin::model::accounts::AccountImportSettings {
+            create_only: self.create_only,
+            import_source: self.import_source,
             name: self
                 .name
                 .map(|name| name.trim().to_owned())
@@ -178,6 +195,8 @@ impl StartAccountAuthorizationRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompleteAccountAuthorizationRequest {
+    #[serde(default)]
+    pub require_same_identity: bool,
     pub settings: Option<AccountImportSettingsRequest>,
     pub provider: String,
     pub flow_id: String,

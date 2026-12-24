@@ -60,6 +60,7 @@ enum AccountSelection {
 }
 
 pub(super) struct CoordinationExtensions {
+    live: Option<Arc<super::execution::LiveRequest>>,
     provider_denial: Option<Arc<super::ProviderDenial>>,
     session_protection: Option<SessionGuard>,
     response_control: Option<super::response_control::ResponseControl>,
@@ -77,6 +78,11 @@ pub(super) struct CoordinationExtensions {
 }
 
 impl CoordinationExtensions {
+    pub(super) fn with_live(mut self, live: Arc<super::execution::LiveRequest>) -> Self {
+        self.live = Some(live);
+        self
+    }
+
     pub(super) fn with_provider_denial(
         mut self,
         denial: Option<Arc<super::ProviderDenial>>,
@@ -112,6 +118,7 @@ impl CoordinationExtensions {
     ) -> Self {
         Self {
             continuation,
+            live: None,
             provider_denial: None,
             session_protection: None,
             response_control: None,
@@ -275,6 +282,7 @@ where
         cancellation: CancellationToken,
     ) -> Result<ResponseExecutionSession<S>, EngineError> {
         let CoordinationExtensions {
+            live,
             provider_denial,
             session_protection,
             response_control,
@@ -343,7 +351,11 @@ where
             engine: Arc::clone(&self.engine),
             request_id,
             client_api_key_ref,
-            concurrency_wait_budget: ConcurrencyWaitBudget::default(),
+            concurrency_wait_budget: live
+                .as_ref()
+                .map(|row| row.account_wait.clone())
+                .unwrap_or_default(),
+            live,
             connection_budget: super::connection::ConnectionBudget::default(),
             connection_retries: 0,
             connection_rotation: None,
@@ -508,6 +520,7 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     request_id: ModelRequestId,
     client_api_key_ref: crate::policy::ClientApiKeyId,
     concurrency_wait_budget: ConcurrencyWaitBudget,
+    live: Option<Arc<super::execution::LiveRequest>>,
     connection_budget: super::connection::ConnectionBudget,
     connection_retries: u32,
     /// 原账号恢复仍建连失败后尝试重选；选号不可用时消费该状态，恢复原账号剩余预算
@@ -1544,6 +1557,9 @@ where
             capacity_used_slots: capacity.map(|snapshot| snapshot.used_slots()),
             capacity_total_slots: capacity.map(|snapshot| snapshot.total_slots()),
         };
+        if let Some(live) = &self.live {
+            live.attempt(&attempt_record);
+        }
         // 合法冷流在可取消的观测写入前归会话所有，首写等待中断也不能退回零次或重新选号
         self.attempts = next_attempt.get();
         if !is_transport_recovery {
@@ -2359,7 +2375,10 @@ where
             error: GatewayError::from_provider(error),
             upstream_status_code: error.upstream_status(),
             upstream_request_id: error.upstream_request_id().map(|id| id.as_str().to_owned()),
-            provider_error_code: error.upstream_code().map(|code| code.as_str().to_owned()),
+            provider_error_code: error
+                .upstream_code()
+                .map(|code| code.as_str().to_owned())
+                .or_else(|| error.local_request_code().map(str::to_owned)),
             error_details: error.error_details(),
             retry_after_ms: error.retry_after().map(duration_ms),
             observation: ModelRequestFailureObservation {
@@ -2517,6 +2536,9 @@ where
 
     async fn persist_finalization(&mut self, finalization: ModelRequestFinalization) {
         self.delivery.transport.finish();
+        if let Some(live) = &self.live {
+            live.finish(&finalization);
+        }
         self.finalized_at = Some(finalization.completed_at);
         let observed_provider = self
             .current

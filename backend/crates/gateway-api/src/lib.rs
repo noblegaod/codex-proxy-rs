@@ -365,6 +365,13 @@ impl ApiState {
 }
 
 impl SessionState for ApiState {
+    fn live_requests(
+        &self,
+        since: std::time::SystemTime,
+    ) -> gateway_core::engine::execution::LiveSnapshot {
+        self.data_plane().execution().live_requests(since)
+    }
+
     async fn platform_icon_names(&self) -> std::io::Result<std::collections::HashSet<String>> {
         let bytes = tokio::fs::read(self.platform_icon_catalog.as_ref()).await?;
         Ok(serde_json::from_slice(&bytes)?)

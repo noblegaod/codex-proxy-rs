@@ -225,6 +225,27 @@
       "zeroWeightHelp": "0 表示不参与评分",
       "weightsRequired": "至少一项系数需要大于 0"
     },
+    "sessionRouting": {
+      "title": "OpenAI Responses 会话黏性",
+      "help": "关闭时沿用原生调度。按密钥或会话优先复用账号；完全黏性要求显式会话并锁定账号与出站身份。",
+      "level": "黏性等级",
+      "off": "关闭",
+      "key": "按密钥",
+      "session": "按会话",
+      "locked": "完全黏性",
+      "subUser": "Sub2API 用户",
+      "subHelp": "只选择 Sub2API 专用密钥。同一用户即使更换密钥或未传会话 ID，也沿用原账号。子线程和续写不能新建绑定。",
+      "scope": "生效密钥",
+      "scopeRequired": "请选择 1 至 200 个密钥",
+      "renewal": "续签间隔（分钟）",
+      "renewalHelp": "沿用会话亲和时长。0 表示每次续期，间隔达到有效期时不续期",
+      "queue": "账号排队时限（分钟）",
+      "queueHelp": "0 沿用全局排队时限，不能延长请求总时限",
+      "creation": "新会话建档窗口（分钟）",
+      "creationHelp": "只允许窗口内的 UUIDv7 根会话首次建档，0 关闭自动建档",
+      "adopt": "允许接管同一密钥的有效原生绑定",
+      "installation": "要求出站安装标识"
+    },
     "affinity": {
       "modes": {
         "preferred": "优先",

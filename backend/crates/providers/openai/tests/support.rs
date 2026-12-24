@@ -1517,12 +1517,16 @@ impl ProviderSessionAffinityPort for MemorySessionAffinity {
                 if bindings.get(&key) != claim.expected {
                     return Ok(false);
                 }
-                let binding = match claim.expected.filter(|b| b.account_id() == claim.account) {
+                let binding = match claim
+                    .expected
+                    .filter(|b| b.account_id() == claim.account && b.identity() == claim.identity)
+                {
                     Some(binding) => binding.clone(),
                     None => ProviderSessionBinding::new(
                         claim.account.clone(),
                         uuid::Uuid::new_v4().simple().to_string(),
-                    )?,
+                    )?
+                    .with_identity(claim.identity.cloned()),
                 };
                 bindings.insert(key, binding);
                 self.renewal_ttls.lock().unwrap().push(claim.ttl);

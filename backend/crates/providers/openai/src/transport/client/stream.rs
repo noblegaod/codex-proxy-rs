@@ -132,7 +132,12 @@ impl CodexBackendClient {
                 &mut projection.body,
                 &mut headers,
             );
+            let before_privacy =
+                (self.locked_session && self.privacy.is_some()).then(|| headers.clone());
             self.apply_privacy(&mut projection.body, &mut headers)?;
+            if let Some(original) = before_privacy {
+                super::super::outbound::validate_locked_headers(&original, &headers)?;
+            }
             if self.protocol == OpenAiUpstreamProtocol::Codex
                 && let Some(body) = projection.body.as_object_mut()
             {
@@ -358,6 +363,11 @@ impl CodexBackendClient {
         self.apply_response_context(&profile, request, context, &mut body, &mut headers);
         let original_headers = self.privacy.as_ref().map(|_| headers.clone());
         self.apply_privacy(&mut body, &mut headers)?;
+        if self.locked_session
+            && let Some(original) = original_headers.as_ref()
+        {
+            super::super::outbound::validate_locked_headers(original, &headers)?;
+        }
         // 正文已归当前请求所有，移回对象避免再次复制完整对话
         let serde_json::Value::Object(body) = body else {
             return Err(CodexClientError::Privacy(

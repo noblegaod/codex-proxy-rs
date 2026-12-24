@@ -1,6 +1,7 @@
 import type { Account, AccountImportTask } from '@/api'
+import type { Sub2ApiEntry } from '@/providers/openai/accounts/sub2api'
 import { computed, ref, shallowRef, watch } from 'vue'
-import { createAccountImportTask, importAccounts } from '@/api'
+import { batchUpdateAccounts, createAccountImportTask, importAccounts } from '@/api'
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
@@ -31,8 +32,11 @@ export function useAccountOnboarding(options: {
     get: () => createModalOpen.value,
     set: (value: boolean) => {
       createModalOpen.value = value
-      if (!value)
+      if (!value) {
         authorization.cancel()
+        if (createForm.value.migration)
+          createForm.value.migration.document = undefined
+      }
     },
   })
 
@@ -64,10 +68,42 @@ export function useAccountOnboarding(options: {
         ? form.proxyId.trim()
         : undefined
       const provider = accountCreateProvider(form)
+      if (form.migration?.document) {
+        const { accountIds } = await importAccounts({
+          provider: 'openai',
+          settings,
+          outboundProxyId,
+          data: form.migration.document,
+        })
+        // 只对刚新增的账号启用调度，部分失败后不能重放导入或再次刷新令牌。
+        showCreateModal.value = false
+        if (form.enabled) {
+          try {
+            await batchUpdateAccounts({ accountIds, enabled: true })
+          }
+          catch {
+            ZNotification.warning({
+              message: t('navigation.ops.checkEnabled'),
+            })
+            await options.reload()
+            return
+          }
+        }
+        await finishCreate(t('accounts.onboarding.accountAdded'))
+        return
+      }
       if (mode === 'api_key') {
         const id = requireImportProvider(provider)
         if (!document || !providerAccounts(id)?.modes.includes(mode))
           throw new Error(t('accounts.onboarding.apiKeyUnsupported'))
+        if (form.migration) {
+          const source = form.migration.source.split(':').slice(1, -1).join(':')
+          const target = typeof document.base_url === 'string'
+            ? URL.parse(document.base_url)
+            : null
+          if (!target || target.hostname === location.hostname || target.hostname === URL.parse(`https://${source}`)?.hostname)
+            throw new Error(t('navigation.ops.loop'))
+        }
         await importAccounts({
           provider: id,
           settings,
@@ -158,6 +194,37 @@ export function useAccountOnboarding(options: {
     showCreateModal.value = true
   }
 
+  function openOpenAI() {
+    openCreateAccount()
+    createForm.value.source = { kind: 'provider', id: 'openai' }
+  }
+
+  function openMigration(entry: Sub2ApiEntry, source: string, groupIds: string[]) {
+    openOpenAI()
+    Object.assign(createForm.value, {
+      name: entry.name,
+      mode: entry.document
+        ? 'json'
+        : entry.kind === 'apikey'
+          ? 'api_key'
+          : 'oauth',
+      concurrencyLimit: entry.concurrency > 0
+        ? String(entry.concurrency)
+        : '',
+      enabled: !!entry.document && entry.active && entry.groups.length === groupIds.length && !entry.review_rules,
+      groupIds,
+      proxyMode: entry.proxy ? 'proxy' : 'deployment',
+      migration: {
+        source,
+        proxy: entry.proxy,
+        document: entry.document,
+        refreshHandoff: entry.kind === 'oauth' && entry.document?.accounts[0].credentials.refresh_token && entry.refresh_owner !== 'cpr'
+          ? false
+          : undefined,
+      },
+    })
+  }
+
   function openReauthorizeAccount(account: Account) {
     if (!account.capabilities.reauthorize)
       return
@@ -208,6 +275,9 @@ export function useAccountOnboarding(options: {
     creatingAccount: creatingAccountAction.loading,
     authorization: authorization.view,
     authorizationCallback: authorization.callback,
+    allowReplacement: authorization.allowReplacement,
+    openOpenAI,
+    openMigration,
     createForm,
     handleCreate,
     handleAuthorizeOAuth,

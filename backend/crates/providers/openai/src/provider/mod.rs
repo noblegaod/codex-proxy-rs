@@ -158,6 +158,7 @@ pub struct CodexProvider {
 }
 
 struct PreparedGenerateRequest {
+    sub2api_user: Option<i64>,
     upstream: CodexResponsesRequest,
     previous_session: Option<OpenAiSessionState>,
     continuation_requested: bool,
@@ -171,6 +172,23 @@ impl PreparedGenerateRequest {
         context: &AttemptContext,
         direct_model: bool,
     ) -> Result<PreviousResponseScope, ProviderError> {
+        // 公用中继 Key 不等于相同用户。只有原用户可以续接已保存的响应。
+        if (self.previous_session.is_some() || self.upstream.previous_response_id().is_some())
+            && self
+                .previous_session
+                .as_ref()
+                .and_then(|state| state.sub2api_user)
+                != self.sub2api_user
+        {
+            return Err(ProviderError::invalid_request(
+                "This response does not belong to the current Sub2API user.",
+            )
+            .with_request_details(
+                "sub2api_continuation_mismatch",
+                Some("previous_response_id"),
+            )
+            .with_retry_prohibited());
+        }
         if self.continuation_requested
             && !guardian::continuation_model_matches(
                 self.previous_session
@@ -250,11 +268,28 @@ impl CodexProvider {
         if let Some(identity) = &self.session_identity {
             identity.prepare_local_conversation(&mut upstream);
         }
-        let session_affinity =
-            derive_codex_session_affinity(&upstream, context.client_api_key_ref());
+        let payload = generate.protocol_payload();
+        let sub2api_user =
+            if payload.protocol() == OPENAI_PROTOCOL && !context.is_diagnostic_required_account() {
+                context
+                    .openai_request_settings()
+                    .sub2api_actor(context.client_api_key_ref(), payload.context())
+                    .map(|(user, _)| user)
+            } else {
+                None
+            };
+        let session_affinity = match sub2api_user {
+            Some(user) => CodexSessionAffinity::for_sub2api_user(
+                &upstream,
+                user,
+                context.client_api_key_ref(),
+            ),
+            None => derive_codex_session_affinity(&upstream, context.client_api_key_ref()),
+        };
         let cyber_policy_session_key =
             derive_codex_cyber_policy_session_key(&upstream, context.client_api_key_ref());
         PreparedGenerateRequest {
+            sub2api_user,
             upstream,
             previous_session,
             continuation_requested,
@@ -304,6 +339,15 @@ impl CodexProvider {
             .peer_route()
             .filter(|_| self.selector.is_peer(account))
             .cloned();
+        let profile = self.request_wire_profile(context)?;
+        client = client.with_websocket_settings(*context.openai_websocket_pool());
+        Ok(client.with_request_profile(profile))
+    }
+
+    fn request_wire_profile(
+        &self,
+        context: &AttemptContext,
+    ) -> Result<crate::profile::CodexWireProfile, ProviderError> {
         let profile = match context.request_profile() {
             None => self.client.profile_state().snapshot(),
             Some(profile) => serde_json::from_value::<crate::profile::CodexWireProfile>(
@@ -321,9 +365,7 @@ impl CodexProvider {
                     .with_diagnostic(diagnostic)
             })?,
         };
-        client = client.with_websocket_settings(*context.openai_websocket_pool());
-        Ok(client
-            .with_request_profile(profile.with_request_settings(context.openai_request_settings())))
+        Ok(profile.with_request_settings(context.openai_request_settings()))
     }
 
     // Provider 构造集中装配独立领域服务和透明传输依赖，拆分参数会模糊所有权
@@ -635,6 +677,7 @@ impl Provider for CodexProvider {
             .and_then(|state| state.reasoning_effort_override);
         let previous_response_id = encoded.previous_response_id();
         let continuation = ContinuationRequestObservation {
+            sub2api_actor: None,
             affinity_hash: derive_codex_session_affinity(&encoded, client_api_key_id)
                 .map(|affinity| affinity.persistence_hash().to_owned()),
             turn_hash: gateway_protocol::openai::codex_turn_id(
@@ -865,6 +908,41 @@ impl Provider for CodexProvider {
             .as_ref()
             .or(cache_preference.as_ref())
             .or(protocol_affinity.as_ref());
+        let routing = context
+            .openai_request_settings()
+            .routing_for(context.client_api_key_ref())
+            .filter(|_| {
+                payload.protocol() == OPENAI_PROTOCOL && !context.is_diagnostic_required_account()
+            });
+        let locked = routing.is_some_and(|settings| settings.mode.locks_account());
+        if routing.is_some_and(|settings| {
+            settings.mode == gateway_core::settings::SessionRoutingMode::Sub2apiUser
+        }) && context
+            .openai_request_settings()
+            .sub2api_actor(context.client_api_key_ref(), payload.context())
+            .is_none()
+        {
+            return Err(ProviderError::invalid_request(
+                "This relay key requires a Sub2API user and key ID.",
+            )
+            .with_request_details("sub2api_identity_required", None)
+            .with_retry_prohibited());
+        }
+        if locked {
+            crate::request_identity::validate_locked_session(
+                payload.body(),
+                payload.context(),
+                &[],
+            )?;
+        }
+        if locked && adapted {
+            return Err(ProviderError::invalid_request(
+                "Locked sessions require a native Responses route.",
+            ));
+        }
+        let profile = locked
+            .then(|| self.request_wire_profile(&context))
+            .transpose()?;
         let selection_started_at = Instant::now();
         let selection = async {
             self.selector
@@ -879,6 +957,11 @@ impl Provider for CodexProvider {
                     crate::credential::GenerationConstraints {
                         cyber_policy_session_key: selection_cyber_policy_key.as_ref(),
                         session_affinity: account_affinity,
+                        routing,
+                        locked_profile: profile.as_ref(),
+                        may_create: !generate.native_continuation_requested()
+                            && generate.provider_session_state(PROVIDER_NAME).is_none()
+                            && !payload.body().contains_key("previous_response_id"),
                         requires_websocket,
                         guardian,
                         daybreak: generate.daybreak(),
@@ -939,6 +1022,12 @@ impl Provider for CodexProvider {
             upstream_model,
             lease.account_id(),
         )?;
+        if locked && adapter.is_some() {
+            lease.release().await.map_err(map_selection_error)?;
+            return Err(ProviderError::invalid_request(
+                "Locked sessions require a native Responses route.",
+            ));
+        }
         if adapter.is_some() {
             // 适配器自行解释业务改写，宿主轮次关联只使用本次选号已确认的会话
             self.remember_generate_turn(

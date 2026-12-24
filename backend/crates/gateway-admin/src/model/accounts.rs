@@ -44,6 +44,9 @@ pub struct ProviderAccountCapabilities {
 /// 导入时应用的账号设置；名称只覆盖单账号导入，其余设置统一应用
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountImportSettings {
+    /// 身份已存在时整笔回滚，不替换已有凭据或调度设置
+    pub create_only: bool,
+    pub import_source: Option<String>,
     pub platform_icon: Option<String>,
     pub name: Option<String>,
     pub notes: Option<String>,
@@ -200,6 +203,7 @@ pub struct AccountRecord {
     pub groups: Vec<AccountGroupRef>,
     pub name: String,
     pub notes: Option<String>,
+    pub import_source: Option<String>,
     pub email: Option<String>,
     pub upstream_user_id: Option<String>,
     pub upstream_account_id: Option<String>,

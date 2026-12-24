@@ -40,6 +40,21 @@ fn headers(encoding: &str) -> HeaderMap {
 }
 
 #[test]
+fn sub2api_relay_headers_are_internal_and_reject_ambiguous_identity() {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-sub2api-user-id", HeaderValue::from_static("42"));
+    headers.insert("x-sub2api-key-id", HeaderValue::from_static("7"));
+    let decoded = decode_request_with_headers(REQUEST, &headers, 4096).unwrap();
+    let context = super::openai_protocol_context(&decoded);
+    assert_eq!(context["sub2api_user_id"], 42);
+    assert_eq!(context["sub2api_key_id"], 7);
+    assert!(!context.contains_key("opaque_request_headers"));
+    headers.append("x-sub2api-user-id", HeaderValue::from_static("43"));
+    let invalid = decode_request_with_headers(REQUEST, &headers, 4096).unwrap();
+    assert!(!super::openai_protocol_context(&invalid).contains_key("sub2api_user_id"));
+}
+
+#[test]
 fn http_decode_should_preserve_compressed_request_fields() {
     let expected = serde_json::from_slice::<serde_json::Value>(REQUEST).expect("fixture JSON");
     for encoding in ENCODINGS {

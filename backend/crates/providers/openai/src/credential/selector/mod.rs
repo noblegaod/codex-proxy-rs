@@ -137,6 +137,11 @@ pub enum CredentialSelectionError {
     SessionPolicyRestricted,
     #[error("the original session account is unavailable and migration is disabled")]
     SessionMigrationBlocked,
+    #[error("{message}")]
+    SessionRouting {
+        code: &'static str,
+        message: &'static str,
+    },
     #[error("all eligible Codex accounts have exhausted their quota")]
     QuotaExhausted,
     #[error("Codex account capacity is unavailable")]

@@ -168,6 +168,7 @@ fn account_record(account: &ProviderAccount) -> AccountRecord {
     let now = Utc::now();
     AccountRecord {
         quota_paused: false,
+        import_source: None,
         quota_settings: Default::default(),
         auto_use_quota_credits: false,
         outbound_proxy_id: None,

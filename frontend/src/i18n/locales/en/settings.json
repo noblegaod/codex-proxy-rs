@@ -225,6 +225,27 @@
       "zeroWeightHelp": "Set to 0 to exclude a factor from scoring",
       "weightsRequired": "At least one weight must be greater than 0"
     },
+    "sessionRouting": {
+      "title": "OpenAI Responses session routing",
+      "help": "Off uses native scheduling. Key and session modes prefer the previous account. Locked mode requires a session ID and keeps the same account and outbound identity.",
+      "level": "Mode",
+      "off": "Off",
+      "key": "By key",
+      "session": "By session",
+      "locked": "Locked",
+      "subUser": "Sub2API user",
+      "subHelp": "Use dedicated Sub2API relay keys. A user keeps the same account across their own keys, even without a session ID. Child threads and continuations cannot create a binding.",
+      "scope": "Client keys",
+      "scopeRequired": "Select 1 to 200 client keys",
+      "renewal": "Renewal interval (minutes)",
+      "renewalHelp": "Uses affinity duration. Zero renews on every admission. Intervals at or above the duration disable renewal.",
+      "queue": "Account queue timeout (minutes)",
+      "queueHelp": "Zero uses the global timeout. The request deadline still applies.",
+      "creation": "New session window (minutes)",
+      "creationHelp": "Only new UUIDv7 root sessions within this window can bind. Zero disables enrollment.",
+      "adopt": "Adopt eligible native bindings for the same key",
+      "installation": "Require an outbound installation ID"
+    },
     "affinity": {
       "modes": {
         "preferred": "Preferred",

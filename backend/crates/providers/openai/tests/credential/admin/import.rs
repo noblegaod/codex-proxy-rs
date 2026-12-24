@@ -164,6 +164,30 @@ async fn direct_import_projects_access_token_jwt_expiry_without_persisting_refre
 }
 
 #[tokio::test]
+async fn sub2api_import_refreshes_an_expired_access_token_before_enabling() {
+    let service = CodexCredentialAdminService::new(
+        Arc::new(SuccessfulImportRefresher),
+        Arc::new(TestLeaseCoordinator::default()),
+        runtime_policy(),
+        Arc::new(crate::RecordingDiagnostics::default()),
+    );
+    let expired = test_jwt(serde_json::json!({"exp": 1_600_000_000}));
+    for credentials in [
+        serde_json::json!({"access_token":expired, "refresh_token":"rt-only"}),
+        serde_json::json!({"access_token":"opaque", "expires_at":"1600000000", "refresh_token":"rt-only"}),
+    ] {
+        let prepared = service.prepare_import_document_with_proxy(
+            serde_json::json!({"accounts":[{"platform":"openai","type":"oauth","credentials":credentials}]}),
+            None,
+        ).await.unwrap();
+        assert_eq!(
+            prepared.accounts()[0].account.upstream_user_id(),
+            Some("refreshed-user")
+        );
+    }
+}
+
+#[tokio::test]
 async fn expired_access_token_without_refresh_token_is_not_imported() {
     let access_token = test_jwt(serde_json::json!({
         "exp": 1_600_000_000,

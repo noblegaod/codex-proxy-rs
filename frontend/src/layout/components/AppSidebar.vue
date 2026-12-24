@@ -4,6 +4,7 @@ import type { RouteLocationRaw } from 'vue-router'
 import type { PluginManagementView } from '@/api'
 import { ZAside, ZIconButton, ZMenu, ZMenuItem, ZMotionIcon, ZPopover, ZScrollbar, ZSubMenu } from '@codex-proxy/ui'
 import {
+  Activity,
   ArrowUpCircle,
   Blocks,
   BringToFront,
@@ -19,6 +20,7 @@ import {
   PanelLeftOpen,
   Puzzle,
   Settings,
+  ShieldCheck,
   Sun,
   Users,
 } from '@lucide/vue'
@@ -85,9 +87,19 @@ const navItems = computed<NavigationItem[]>(() => [
     icon: LayoutDashboard,
   },
   {
+    index: '/monitor',
+    label: t('navigation.monitor.title'),
+    icon: Activity,
+  },
+  {
     index: '/accounts',
     label: t('navigation.accounts'),
     icon: Users,
+  },
+  {
+    index: '/credential-ops',
+    label: t('navigation.ops.title'),
+    icon: ShieldCheck,
   },
   {
     index: '/proxies',

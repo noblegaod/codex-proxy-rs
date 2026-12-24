@@ -1,6 +1,6 @@
 import type { ProtectionDraft, SessionProtectionDraft } from '../components/error-protection/policy'
 import type { rotationOptions } from '../constants'
-import type { AccountAffinity, CodexPrivacyPolicy, OpenAiRequestCountry, OverloadWaitAction, PromptRewriteRule, ProviderRequestProfiles, QuotaResetConfig, SmartSchedulingConfig } from '@/api'
+import type { AccountAffinity, CodexPrivacyPolicy, OpenAiRequestCountry, OverloadWaitAction, PromptRewriteRule, ProviderRequestProfiles, QuotaResetConfig, SessionRouting, SmartSchedulingConfig } from '@/api'
 import { cloneDeep, isEqual } from 'es-toolkit'
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { detectRequestLocation, getSettings, updateSettings } from '@/api'
@@ -43,6 +43,7 @@ export function useSettingsForm() {
       streamIdleTimeoutMs: null as number | null,
     },
     openaiRequestSettings: {
+      sessionRouting: undefined as SessionRouting | undefined,
       requestCountry: { mode: 'default' } as OpenAiRequestCountry,
       oauthGuardianReviewModel: true,
       residency: '',
@@ -165,6 +166,7 @@ export function useSettingsForm() {
     form.antigravityBackgroundRefresh = data.providerSettings.antigravity?.backgroundRefresh !== false
     form.openaiWebsocketPool = { ...data.openaiWebsocketPool }
     form.openaiRequestSettings = {
+      sessionRouting: undefined,
       ...cloneDeep(data.openaiRequestSettings),
       residency: data.openaiRequestSettings.residency ?? '',
       accountRoutingOverride: data.openaiRequestSettings.accountRoutingOverride ?? '',
@@ -322,6 +324,7 @@ export function useSettingsForm() {
           streamIdleTimeoutMs: form.openaiWebsocketPool.streamIdleTimeoutMs ?? 0,
         },
         openaiRequestSettings: {
+          sessionRouting: form.openaiRequestSettings.sessionRouting,
           oauthGuardianReviewModel: form.openaiRequestSettings.oauthGuardianReviewModel,
           requestCountry: form.openaiRequestSettings.requestCountry.mode === 'custom'
             ? {

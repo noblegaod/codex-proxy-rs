@@ -1561,7 +1561,9 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 | `POST` | `/api/admin/accounts/models/refresh` | `{ accountId }` | 强制拉取最新模型并覆盖缓存，响应结构与模型目录查询相同 |
 | `GET` | `/api/admin/accounts/connection-test` | `accountId`、`modelId` | 通过 SSE 返回实时连接测试事件，不作为业务 Responses 用量记录 |
 | `POST` | `/api/admin/accounts/oauth/start` | `{ provider, name, accountId?, outboundProxyId? }` | 为支持登录的 Provider 创建 flow；`accountId` 表示重新授权 |
-| `POST` | `/api/admin/accounts/oauth/complete` | `{ provider, flowId, callbackUrl, settings? }` | 消费 OAuth callback；首次授权可附带账号设置，重新授权保留原设置 |
+| `POST` | `/api/admin/accounts/oauth/complete` | `{ provider, flowId, callbackUrl, settings?, requireSameIdentity? }` | 消费 OAuth callback；首次授权可附带账号设置，重新授权保留原设置。管理页默认对 OpenAI 续授权传 `requireSameIdentity: true`，拒绝 Provider 标识的身份替换，省略时兼容原换号行为 |
+| `GET` | `/api/admin/accounts/inspections` | 无 | 管理员读取本实例按账号 ID 索引的巡检开关、复验排期、连续异常次数及最近 30 天内每账号最多 100 次巡检结果 |
+| `POST` | `/api/admin/accounts/inspections` | `{ accountId, action }` | `enable` 启用定时巡检，`pause` 取消排期，`inspect` 立即检查。返回 true 表示操作已完成，巡检结论从 GET 读取 |
 
 ### 每日排班
 
@@ -2124,12 +2126,17 @@ RT-only 使用同一形状，只提交 `refreshToken`。不得把真实 token �
 
 #### 导入设置与导出字段
 
-账号导入与首次 OAuth complete 可附带 `settings: { enabled, concurrencyLimit, weight, groupIds, name?, notes?, modelAccess?, platformIcon? }`。
+账号导入与首次 OAuth complete 可附带 `settings: { enabled, concurrencyLimit, weight, groupIds, name?, notes?, modelAccess?, platformIcon?, createOnly?, importSource? }`。
 提供 `settings` 时前四项均必填，`concurrencyLimit: null` 继承运行参数，否则为 1–4294967295 的整数；
 `weight` 为 1–100，`groupIds` 为完整分组集合。设置应用于本次导入的全部账号，包括匹配到的已有账号，
 与凭据在同一事务内提交；分组不存在时整次回滚。省略 `settings` 时新账号使用默认设置并保持未分组，
 已有账号的分组、权重与并发设置保持不变。可选 `notes` 与编辑备注使用相同的校验和清空语义，省略或 `null` 保留已有备注；
 管理端新建表单留空时省略 `notes`。重新授权不接受 `settings`，凭据刷新保留账号设置
+
+设置 `createOnly: true` 时，账号身份已存在会拒绝本次写入，已有凭据和设置保持原值；默认仍按已有导入规则处理。
+可选 `importSource` 仅适用于同时指定 `createOnly: true`、`enabled: false` 的单账号导入或首次授权，
+限 1–300 个 ASCII 字母、数字或 `.:-_[]`。同一平台内来源标识唯一，管理端账号视图按需返回该字段，编辑备注不影响识别。
+Sub2API 配置清单使用 `sub2api:<导出站点 host>:<源账号 ID>`，不包含认证材料。来源只用于防止重复创建，不能作为授权依据。带凭据的 `sub2api-cpr-accounts` 文件由「凭证运维」解析；含刷新令牌的 OAuth 条目通过 `refresh_owner` 声明交接状态，值为 `sub2api` 时阻止提交，为 `cpr` 时可导入，旧文件缺少归属时需要确认源站已停刷。
 
 可选 `name` 与编辑名称使用相同的长度和控制字符约束，仅在单份导入数据解析出一个账号时覆盖名称。
 省略、`null`、留空或多账号导入均保留导入数据或服务商提供的名称；管理端批量导入不提交 `name`。
@@ -2874,7 +2881,7 @@ Antigravity 不应用这组国家、区域、城市和时区覆盖，原生请�
 
 ### OpenAI 请求设置
 
-`openaiRequestSettings` 统一保存请求国家、OAuth 审核模型、数据驻留和账号路由。更新设置时必须提交完整对象；仅修改其他设置时，从当前设置读取并原样提交。默认值如下：
+`openaiRequestSettings` 统一保存请求国家、OAuth 审核模型、数据驻留、账号路由和可选的 [Responses 会话黏性](#openai-responses-会话黏性)。更新设置时必须提交完整对象；仅修改其他设置时，从当前设置读取并原样提交。默认值如下：
 
 ```json
 {
@@ -3104,6 +3111,34 @@ Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，优先�
 重选仍受授权范围、固定账号、原生续接归属和安全重放条件限制。没有替代账号时保留最后一次上游错误
 
 设置更新请求须包含账号亲和、亲和时长、原账号失效时的迁移设置、最大换号次数与[同账号重试次数、等待上限及过载处理设置](#容量拒绝与重试)。保存后对新请求生效，执行中请求及其重试沿用冻结值
+
+#### OpenAI Responses 会话黏性
+
+可选的 `openaiRequestSettings.sessionRouting` 只覆盖入选 Client Key 的 OpenAI Responses 生成请求。省略或设为 `null` 表示关闭该覆盖，继续使用全局账号亲和。未入选的 Key、其他 Provider、Chat、Messages、图片等独立端点仍按各自原生规则调度。诊断指定账号不建立此绑定。更新时对象字段须完整：
+
+```json
+{
+  "mode": "locked",
+  "clientKeyIds": ["key_00000000000000000000000000000001"],
+  "creationMinutes": 10,
+  "renewalMinutes": 5,
+  "queueMinutes": 0,
+  "adoptExisting": false,
+  "requireInstallation": false
+}
+```
+
+- `clientKeyIds`：1–200 个 Client Key 记录 ID，不是密钥明文。该策略不改变分组授权、账号资格、模型范围或预算。
+- `mode: "key"`：同一 Key 的请求共享账号偏好，满载可分流。只共享选号偏好，不共享原生响应归属。
+- `mode: "session"`：按 Key 与逻辑会话优先复用账号，满载可分流。没有显式会话时不靠消息内容建档。
+- `mode: "sub2api_user"`：仅为受信任的 Sub2API 中继选择专用 Client Key。网关覆盖并传入正整数 `X-Sub2API-User-Id` 和 `X-Sub2API-Key-Id`，CPR 仅在内部使用，不透传至模型服务。仅按 CPR Key 和 Sub2API 用户编号原子绑定账号，Sub2API 密钥编号只做请求观测。用户身份完整的原生 Responses 根请求即使无显式会话 ID 也可建档；显式会话标识仍须一致，子线程与续写只能跟随，账号不可用时不换号。此模式不使用 UUIDv7 建档窗口，过期后新的根请求可以重新选号。用户身份无效或续写主体不一致时拒绝请求。管理员请求明细可用 `sub2apiActor=U42`、`K7` 或 `S0123456789ab` 精确筛选，返回 `sub2apiActor`、`sub2apiSession`（可选）。不修改计费密钥、分组或权限。
+- `mode: "locked"`：绑定期间禁止换号；失效、越权、身份变更或无法取得容量时拒绝或有界等待。原生续写不得覆盖绑定。第三方上游适配器不支持完全黏性。
+- `creationMinutes`：0–1440。完全黏性下，仅允许窗口内、非未来时间的 UUIDv7 根会话自动建档；0 关闭建档。缺失绑定的子线程和已识别的续写请求不能建档。UUIDv7 时间是新会话判据，不是身份凭据；存储被清空后，窗口内没有续写信息的根请求仍可能被识别为新会话。
+- `adoptExisting`：完全黏性下，允许首次接管本 Key 的有效原生会话绑定，使用原账号并登记当前出站身份。不会从其他 Key 查找或复制归属。已登记的身份不能借接管重置。
+- `requireInstallation`：完全黏性下要求有可用的出站安装标识。身份摘要涵盖 Key、真实账号、代理配置、上游主体、安装标识及稳定的客户端配置。客户端版本变化和常规令牌续期不改变该摘要。代理配置不等于实时公网出口 IP。
+- 有效期复用全局 `sessionAffinityTtlHours`。`renewalMinutes` 为 0–43200，0 每次准入续期，大于等于有效期则不续期。轮次别名沿用原生生命周期。`queueMinutes` 为 0–60，0 沿用全局账号排队时限，仍受队列容量、请求截止时间和取消信号约束。
+
+中继身份缺失（`sub2api_identity_required`）、续写用户不符（`sub2api_continuation_mismatch`）、完全黏性缺少会话 ID（`session_id_required`）、标识冲突（`session_identity_conflict`）、无有效绑定（`session_route_missing`）、旧绑定尚未接管（`session_adoption_required`）、原账号不可用（`session_migration_blocked`）或出站身份不匹配（`session_outbound_identity_mismatch`）均不应自动换号重放。
 
 ### 请求解压上限
 
@@ -3614,6 +3649,7 @@ Dashboard 的当前账号摘要包含 `upstream`，结构与账号列表一致�
 | `GET` | `/api/admin/usage/insights/performance` | 响应性能；`metric=latency\|firstToken\|throughput\|load` |
 | `GET` | `/api/admin/usage/insights/cost` | 成本效率；`metric=cost\|savings\|cache` |
 | `GET` | `/api/admin/usage/insights/diagnostics` | 按维度聚合诊断 |
+| `GET` | `/api/admin/operations/live` | 管理员实时监控，`minutes` 支持 5、15（默认）、30、60，响应不缓存 |
 | `GET` | `/api/admin/operations/errors` | 运维错误分页列表 |
 | `GET` | `/api/admin/diagnostics/export` | 按 `requestId` 或 `errorId` 下载诊断 ZIP 附件 |
 
@@ -3621,6 +3657,14 @@ Dashboard 的当前账号摘要包含 `upstream`，结构与账号列表一致�
 
 Dashboard、用量汇总与热点诊断的平均延迟只计入有延迟记录的样本，包含零毫秒。结果舍去不足一毫秒的部分，无样本时数值为 `null`。
 用量汇总的 `averageLatencyMsValue` 返回该数值，`averageLatencyMs` 提供格式化文本
+
+### 实时监控
+
+`GET /api/admin/operations/live` 返回当前进程的 `observedAt`、`truncated`、`requests[]`。时间均为 Unix 毫秒。取所有在途请求和最近保留的 2,000 条已结束请求中在窗口内开始的记录。窗口内发生记录淘汰时 `truncated=true`，不能当作完整历史报表。
+
+每行含 `id`、`startedAt`、`finishedAt`（未结束为 null）、`stage`、`sub2apiUserId`、`sub2apiKeyId`、`keyId`、`keyName`、`endpoint`、`model`、`transport`、`upstreamTransport`、`accountId`、`accountName`、`attempts`、`status`（客户端状态码）、`errorKind`、`tokens`、`revision`。只有指定入口 Key 的 Sub2API 用户路由生效时才给出 Sub2API 数字标识（十进制字符串）。账号表示最近一次已建流的尝试；未分配时为空。
+
+`stage` 为 `key_queue`、`account_queue`、`running`、`rejected`、`succeeded`、`failed`、`incomplete` 或 `cancelled`。未进入执行服务的鉴权失败等不在此列表。页面把失败、未完成和执行前拒绝计入异常；平均耗时及 P95 使用已结束请求，分钟趋势与 RPM 只计入窗口内开始的请求。模型、账号分布仅计入已有对应值的请求。
 
 ### Dashboard 趋势指标
 

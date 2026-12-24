@@ -24,6 +24,8 @@ async fn bind(
         key,
         expected,
         account,
+        identity: None,
+        renewal_interval: Duration::ZERO,
         ttl,
     };
     if repo
@@ -163,6 +165,63 @@ async fn renewal_preserves_revision_but_expiration_requires_fresh_claim() {
 }
 
 #[tokio::test]
+async fn locked_binding_preserves_identity_and_throttles_renewals_atomically() {
+    let Some((repo, mut conn, namespace)) = affinity_repository().await else {
+        return;
+    };
+    let provider = ProviderKind::new("openai").unwrap();
+    let key = ProviderSessionAffinityKey::try_new("owner").unwrap();
+    let identity = ProviderSessionAffinityKey::try_new("identity").unwrap();
+    let account = ProviderAccountId::new("acct_owner").unwrap();
+    let mut claim = ProviderSessionClaim {
+        key: &key,
+        account: &account,
+        identity: Some(&identity),
+        expected: None,
+        renewal_interval: Duration::from_secs(30),
+        ttl: Duration::from_secs(60),
+    };
+    let apply = |value| repo.admit_account(&provider, ProviderAccountAdmission::Session(value));
+    assert!(apply(claim).await.unwrap());
+    let saved = repo.load(&provider, &key).await.unwrap().unwrap();
+    assert_eq!(saved.identity(), Some(&identity));
+    claim.expected = Some(&saved);
+    let keys: Vec<String> = redis::cmd("KEYS")
+        .arg(format!("{namespace}:*"))
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+    for (remaining, interval, renew) in [
+        (50_000, 30, false),
+        (20_000, 30, true),
+        (20_000, 60, false),
+        (20_000, 0, true),
+    ] {
+        claim.renewal_interval = Duration::from_secs(interval);
+        let _: bool = redis::cmd("PEXPIRE")
+            .arg(&keys[0])
+            .arg(remaining)
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        assert!(apply(claim).await.unwrap());
+        let ttl: i64 = redis::cmd("PTTL")
+            .arg(&keys[0])
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(ttl > 55_000, renew);
+    }
+    let _: bool = redis::cmd("DEL")
+        .arg(&keys[0])
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+    assert!(!apply(claim).await.unwrap());
+    assert!(repo.load(&provider, &key).await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn damaged_binding_is_an_error_and_cannot_be_claimed_as_absent() {
     let Some((repo, mut connection, namespace)) = affinity_repository().await else {
         return;
@@ -212,6 +271,8 @@ async fn round_robin_commits_only_with_the_current_cursor_and_session_version() 
         key: &key,
         expected: None,
         account: &account,
+        identity: None,
+        renewal_interval: Duration::ZERO,
         ttl: Duration::from_secs(60),
     };
     let step = |cursor, session| ProviderAccountAdmission::RoundRobin {

@@ -111,9 +111,32 @@ pub struct OpenAiWebSocketPoolSettings {
     pub idle_timeout_ms: u64,
     pub stream_idle_timeout_ms: u64,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionRoutingMode {
+    Key,
+    Session,
+    Locked,
+    Sub2apiUser,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionRouting {
+    pub mode: SessionRoutingMode,
+    pub client_key_ids: Vec<String>,
+    pub creation_minutes: u32,
+    pub renewal_minutes: u32,
+    pub queue_minutes: u32,
+    pub adopt_existing: bool,
+    pub require_installation: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenAiRequestSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_routing: Option<SessionRouting>,
     pub request_country: OpenAiRequestCountry,
     pub oauth_guardian_review_model: bool,
     pub residency: Option<String>,

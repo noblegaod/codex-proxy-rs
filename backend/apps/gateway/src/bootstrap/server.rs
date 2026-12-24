@@ -93,6 +93,14 @@ pub async fn run() -> Result<(), BootstrapError> {
         )
         .await
     );
+    or_shutdown!(
+        plugin_runtime,
+        admin
+            .services()
+            .credential_ops()
+            .restore(host.runtime_data_dir())
+            .await
+    );
     let official_files = host.official_plugin_release_files();
     let official_identity = host.official_plugin_release_identity();
     let official_import = or_shutdown!(

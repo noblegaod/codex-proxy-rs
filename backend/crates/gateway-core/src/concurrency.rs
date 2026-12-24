@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime};
@@ -23,9 +24,14 @@ pub struct ConcurrencyQueuePolicy {
 #[derive(Debug, Clone, Default)]
 pub struct ConcurrencyWaitBudget {
     deadline: Arc<OnceLock<Instant>>,
+    waiting: Arc<AtomicUsize>,
 }
 
 impl ConcurrencyWaitBudget {
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.waiting.load(Ordering::Relaxed) != 0
+    }
+
     fn deadline(&self, timeout: Duration, request_deadline: Option<SystemTime>) -> Instant {
         let now = Instant::now();
         let remaining = request_deadline.map_or(timeout, |at| {
@@ -300,6 +306,15 @@ pub struct CapacityWait<'a, K: Eq + Hash> {
     ticket: Option<WaitTicket<K>>,
 }
 
+// 与实际持有的排队票据同寿命，包括取消 future、超时和重新选号。
+impl<K: Eq + Hash> Drop for CapacityWait<'_, K> {
+    fn drop(&mut self) {
+        if self.ticket.is_some() {
+            self.budget.waiting.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
 impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
     #[must_use]
     pub fn new(
@@ -376,6 +391,7 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
             .is_some_and(|ticket| !keys.contains(ticket.key()))
         {
             self.ticket = None;
+            self.budget.waiting.fetch_sub(1, Ordering::Relaxed);
         }
         if self.ticket.is_none() {
             self.ticket = Some(self.queue.enqueue_ranked(
@@ -385,6 +401,7 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
                 self.priority,
                 priority,
             )?);
+            self.budget.waiting.fetch_add(1, Ordering::Relaxed);
         }
         if let Some(ticket) = &self.ticket {
             if self.periodic_recheck {

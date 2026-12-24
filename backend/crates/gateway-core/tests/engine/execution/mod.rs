@@ -2108,6 +2108,15 @@ fn response_translation_zero_output_preserves_canonical_usage_and_finalization()
         let finalizations = store.finalizations.lock().unwrap();
         assert_eq!(finalizations.len(), 1);
         assert_eq!(finalizations[0].usage, usage.clone());
+        let snapshot = service.live_requests(std::time::UNIX_EPOCH);
+        assert_eq!(snapshot.requests.len(), 1);
+        let row = &snapshot.requests[0];
+        assert_eq!(row.id, finalizations[0].request_id.as_str());
+        assert_eq!(row.stage, "succeeded");
+        assert_eq!(row.status, Some(200));
+        assert_eq!(row.tokens, Some(13));
+        assert_eq!(row.account_id.as_deref(), Some("acct_xai"));
+        assert_eq!(row.upstream_transport.as_deref(), Some("http_sse"));
     });
 }
 
@@ -5144,7 +5153,26 @@ fn account_wait_starts_its_own_budget_after_client_admission() {
         drop(running);
         let mut started = queued.await.unwrap();
         let account_started = Instant::now();
-        let error = started.session.collect_uncommitted().await.unwrap_err();
+        let mut pending = started.session.collect_uncommitted();
+        assert!(pending.as_mut().now_or_never().is_none());
+        let snapshot = service.live_requests(std::time::UNIX_EPOCH);
+        assert_eq!(
+            snapshot
+                .requests
+                .iter()
+                .filter(|row| row.stage == "account_queue")
+                .count(),
+            1
+        );
+        assert!(!snapshot.requests.iter().any(|row| row.stage == "key_queue"));
+        let error = pending.await.unwrap_err();
+        let snapshot = service.live_requests(std::time::UNIX_EPOCH);
+        assert!(
+            !snapshot
+                .requests
+                .iter()
+                .any(|row| row.stage == "account_queue")
+        );
         assert!(
             matches!(
                 error,
@@ -5274,6 +5302,20 @@ fn client_queue_allows_five_running_five_waiting_and_rejects_the_eleventh() {
             .err()
             .unwrap();
         assert_eq!(rejected.kind(), GatewayErrorKind::ConcurrencyQueueFull);
+        let snapshot = service.live_requests(std::time::UNIX_EPOCH);
+        let count = |stage| {
+            snapshot
+                .requests
+                .iter()
+                .filter(|row| row.stage == stage)
+                .count()
+        };
+        assert_eq!(count("running"), 5);
+        assert_eq!(count("key_queue"), 5);
+        assert_eq!(count("rejected"), 1);
+        assert!(snapshot.requests.iter().any(|row| row.error_kind
+            == Some(rejected.kind().as_str())
+            && row.finished_at.is_some()));
         assert_eq!(
             admissions.granted.load(Ordering::SeqCst),
             5,
@@ -5284,7 +5326,30 @@ fn client_queue_allows_five_running_five_waiting_and_rejects_the_eleventh() {
         assert_eq!(admissions.active.lock().unwrap().len(), 5);
         assert_eq!(admissions.granted.load(Ordering::SeqCst), 6);
         assert!(waiting[0].as_mut().now_or_never().is_none());
+        let snapshot = service.live_requests(std::time::UNIX_EPOCH);
+        assert_eq!(
+            snapshot
+                .requests
+                .iter()
+                .filter(|row| row.stage == "key_queue")
+                .count(),
+            4
+        );
         drop((first, waiting, running));
+        let snapshot = service.live_requests(std::time::UNIX_EPOCH);
+        assert_eq!(snapshot.requests.len(), 11);
+        assert!(
+            snapshot
+                .requests
+                .iter()
+                .all(|row| row.finished_at.is_some())
+        );
+        assert!(
+            service
+                .live_requests(std::time::SystemTime::now())
+                .requests
+                .is_empty()
+        );
         assert!(admissions.active.lock().unwrap().is_empty());
     });
 }

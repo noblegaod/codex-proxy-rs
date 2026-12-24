@@ -65,11 +65,11 @@ mkdir -p codex-proxy-rs/deploy && cd codex-proxy-rs
   set -e
   cd deploy
   if [ -z "${CPR_RELEASE_TAG:-}" ]; then
-    release_url=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/zyycn/codex-proxy-rs/releases/latest)
+    release_url=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/noblegaod/codex-proxy-rs/releases/latest)
     CPR_RELEASE_TAG=${release_url##*/}
   fi
   for file in compose.yaml config.example.yaml checksums.txt; do
-    curl -fsSL "https://github.com/zyycn/codex-proxy-rs/releases/download/$CPR_RELEASE_TAG/$file" -o "$file"
+    curl -fsSL "https://github.com/noblegaod/codex-proxy-rs/releases/download/$CPR_RELEASE_TAG/$file" -o "$file"
   done
   sha256sum --check --strict --ignore-missing checksums.txt
 )
@@ -189,7 +189,7 @@ HTTP 在数据库迁移和初始化完成后才监听。迁移期间启动日志
 发行包提供 Windows x64（`windows_amd64`）和 ARM64（`windows_arm64`）版本，按运行机器的 CPU 架构选择。
 需先按[数据库版本要求](#部署结构)准备 PostgreSQL，创建数据库及用户，并确保 Redis 可访问。使用数据库备份功能时，还需将匹配服务端版本的 `pg_dump` 加入 `PATH`
 
-从 [Release 附件](https://github.com/zyycn/codex-proxy-rs/releases) 下载对应的
+从 [Release 附件](https://github.com/noblegaod/codex-proxy-rs/releases) 下载对应的
 `codex-proxy-rs_<version>_windows_<arch>.tar.gz`，解压后保留 `codex-proxy-rs.exe`、`web/dist`、`deploy` 和 `plugins/official` 的目录关系。
 在解压后的 `codex-proxy-rs` 目录中打开 PowerShell，首次安装时创建配置：
 
@@ -499,6 +499,44 @@ metrics_exporter = "none"
   验证 WebSocket 时直接连接后端，当前 Vite 代理未显式开启 WebSocket 转发
 
 ## 日常管理
+
+### 从 Sub2API 迁入账号
+
+1. 若需交接 OpenAI OAuth 主凭据，在 Sub2API「账号管理 → 编辑」启用「由 CPR 管理 OAuth 刷新」。保存后源账号不再参与调度、影子账号借用、主令牌刷新或自动重登。单独关闭调度不会停止刷新。等在途请求、刷新和重登结束，再选中 1–200 个账号，选择「导出 → CPR 账号迁移 · 含凭据」。文件包含 OpenAI OAuth 或 API Key 必需的凭据及来源、分组、并发等配置，不包含登录密码、TOTP 种子或代理密码。不要将迁移文件提交到仓库。只想传设置时选择「仅导出 CPR 配置清单」。
+2. 在 CPR「凭证运维 → 从 Sub2API 导入」上传文件（最多 200 条、4 MiB）。也能读取已有普通账号备份的 `accounts` 数组。预览在浏览器内进行；只把确认的单条凭据提交到 CPR。已知刷新仍归源端的记录不能直接导入，旧备份含刷新令牌时须确认已交接。离线文件不能证明当前源端状态，请使用交接后的新导出。配置清单仍需手动授权或填写密钥。
+3. 核对分组、并发、模型权限和代理。只预选唯一匹配的已启用同名组。使用代理时需选择 CPR 已保存的代理；模型映射、请求头和代理组规则不自动复制。跳过影子账号、专用授权和中继自身，避免回环。普通备份不带稳定来源 ID，行号只用于预览。
+4. 点击「导入凭据」，检查预选分组与代理。按上述步骤交接的源账号已停调度，CPR 会保留停用状态；需要立即使用时，请在提交前勾选「启用调度」。提交后只会启用本次新建的账号。清单模式默认停用，重复身份不覆盖。若只有刷新令牌或访问令牌已过期，会尝试刷新；授权被撤销时需浏览器重新授权。导入操作不会修改源站。撤销时先让 CPR 停止维护该授权，再取消源账号的交接标记，重新授权并恢复调度；调度开关本身不代表刷新已停止。
+
+### 将 CPR 接入 Sub2API
+
+1. 在 CPR 为每个独立的 Sub2API 实例创建专用 Client Key，仅授权所需的上游账号组。此密钥代表受信任的中继，不能交给终端用户。不要填写 CPR 管理密钥。
+2. 在 CPR「设置 → 通用设置 → OpenAI Responses 会话黏性」选择「Sub2API 用户」，选中该 Client Key，核对全局会话有效期、续签间隔和排队时限。此模式仅适用于原生 Responses，不与其他黏性模式叠加。
+3. 在 Sub2API「账号管理 → 添加账号 → OpenAI → CPR」填写服务前缀（例如 `https://cpr.example.com/v1`）和该 Client Key。已有自定义 API Key 渠道可在编辑页启用 CPR 会话头及用户路由。显式选择专用分组，保存渠道时校验当前启用的组成员。通过其他入口调整分组后也应确保该组只走同一 CPR Key。管理员「测试连接」只实时检查模型目录权限，不建立用户绑定，也不代表模型生成成功。
+   - Sub2API 到 CPR 采用 Responses HTTP，流式请求经 SSE 返回；WS 入口开启模式路由时使用 HTTP 桥接。CPR 到 OAuth 上游仍优先使用 WebSocket，显式 HTTP、专用请求及安全回退除外。CPR 负责上游重试，Sub2API 不再对该渠道的生成请求重发或切换账号。
+   - 当前仅对原生 Responses 生成请求执行用户绑定，普通首轮无需额外构造会话 ID。无用户或密钥编号将被拒绝；完全黏性模式仍要求会话 ID。
+4. 在 CPR「分析统计 → 请求明细」选择 Sub2API 筛选字段，输入单个编号：`U42`（用户）、`K7`（密钥）或 `S0123456789ab`（会话摘要）。对照账号列确认同一用户新开会话仍命中原账号。记录仅反映请求发生时的路由，不代表当前 Redis 绑定尚未过期。无显式会话时按 U 或 K 查询，不生成虚假的 S 编号。
+
+首次上线先完成数据库迁移 0065 和 0066，再使用配套管理端、网关和 SDK。不要让旧进程与新进程混读已经登记身份的 Redis 绑定。如需回退策略，在新版设置中选择「关闭」并保存，切回原渠道；旧版网关不能直接读取含身份字段的绑定，降级前需排空请求并等相关绑定自然过期。详见 [参数与错误码](../docs/api.md#openai-responses-会话黏性)。
+
+### 实时监控
+
+管理员从侧栏进入「实时监控」(`/monitor`)。默认查看近 15 分钟，每 5 秒刷新，可暂停、手动刷新或切换至请求日志。按用户、Key、模型、端点、传输、账号或结果筛选，区分密钥排队和账号排队。页面只显示当前进程的在途请求与有限近期记录，重启清空，多副本不合并。长期记录请看「分析统计」。统计口径见[管理 API](../docs/api.md#实时监控)。
+
+### OpenAI 凭证运维
+
+实时监控每分钟检查异常账号，点击「待重新授权」可打开凭证运维的筛选列表。已启用且支持重新授权的 OpenAI OAuth 账号，凭据失效、过期或访问令牌过期且没有刷新令牌时才列入；限流、封禁和已停用账号不列入。正常续期由现有 OAuth 后台任务负责，定时巡检开关不控制续期。
+
+管理员进入「凭证运维」添加账号，在 ChatGPT 页面完成登录和所需的双重验证，再将完整回调地址粘贴回原弹窗。浏览器沿用本机网络，服务器交换令牌时使用账号的出口配置。重新授权默认核对用户和工作区；确需换号时勾选允许替换，原分组和调度设置仍会沿用。CPR 不接收账号密码和 TOTP 密钥。
+
+选择 OpenAI 后进入 OAuth 步骤会自动生成登录链接。浏览器核对回调地址和本次授权标识，过期后请重新生成链接。切换账号前确认目标用户和工作区，不能将其他窗口的回调混用。
+
+可选的单账号自动回填：在打开管理页的电脑上使用 Python 3.9+ 运行 `python3 deploy/cpr-login.py https://cpr.example.com`，将示例替换为自己的管理端来源（协议、域名和非默认端口，不含路径）。在「凭证运维 → 添加账号 · 2FA」或「重新授权」中点击「本机自动回填」，等到助手已连接再打开 ChatGPT 登录。按官方页面提示完成验证，返回 CPR 确认保存。官方已有会话可能无需再次验证。
+
+助手只绑定本机 `127.0.0.1:1455`，同一时间只接受指定站点的一次授权，回调交给页面后退出，最长运行 10 分钟。取消或更换链接时用 Ctrl+C 停止旧助手再重新运行。端口被占用或浏览器不允许访问本机时，保留手动粘贴回调的方式。无需在远程服务器或 Docker 中开放该端口。
+
+定时巡检逐账号开启。每分钟最多领取 8 个到期账号，同时最多 2 个，每次最多等待模型目录 15 秒。正常间隔 30 分钟，首次异常 5 分钟后复查，连续异常后每 30 分钟复查。授权完成或手工刷新令牌成功会安排一次复验。目录通过只确认目录可访问，不保证模型生成和额度。巡检不触发重登或强制恢复调度。选择「只看需关注」查看异常账号和连续巡检异常的已启用账号，点击账号状态可查看恢复建议。
+
+单实例使用运行数据目录中的 `credential-inspections.json` 保存排期和有限历史，不包含密码、授权回调或令牌。请勿将该文件用于多实例共享写入。关闭定时巡检不会停止原有 OAuth 自动续期。
 
 ### 安装管理端应用
 
@@ -872,7 +910,7 @@ docker compose -f deploy/compose.yaml build codex-proxy-rs
 
 Exp 只接受相同 `X.Y.Z` 的更高实验编号。跨实验线或从 exp 转至普通发行线，先备份，再将需要的业务数据迁至独立目标库。跨大版本的部署要求见[迁移冻结规则](../backend/migrations/README.md#冻结规则)
 
-更新器读取更新仓库 `main` 分支 `release/version.yaml` 的 `published`，再按精确标签检查公开 Release 的平台包与校验文件。自定义仓库须提供这三项。检查不需要 GitHub 令牌；遇到限流可稍后重试或从[发行页](https://github.com/zyycn/codex-proxy-rs/releases)手动下载
+更新器读取更新仓库 `main` 分支 `release/version.yaml` 的 `published`，再按精确标签检查公开 Release 的平台包与校验文件。自定义仓库须提供这三项。检查不需要 GitHub 令牌；遇到限流可稍后重试或从[发行页](https://github.com/noblegaod/codex-proxy-rs/releases)手动下载
 
 ### 管理端在线更新
 
@@ -911,7 +949,7 @@ YAML 中显式配置的值优先于对应环境变量
 
 Compose 提供以下在线更新运行参数：
 
-- `CPR_UPDATE_REPOSITORY`：只接受 `owner/repository`；默认 `zyycn/codex-proxy-rs`
+- `CPR_UPDATE_REPOSITORY`：只接受 `owner/repository`；默认 `noblegaod/codex-proxy-rs`
 - `CPR_GITHUB_API_BASE`：正式环境必须为 `https://api.github.com/repos`
 - `CPR_UPDATE_EXE_PATH`、`CPR_WEB_DIST_DIR`：分别指向容器内二进制和前端静态目录；
   `CPR_WEB_DIST_DIR` 同时供页面服务与更新器使用，相对路径以 `deploy/config.yaml` 所在目录为基准

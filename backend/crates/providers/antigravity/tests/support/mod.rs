@@ -409,6 +409,7 @@ pub(crate) fn context_with_scope(
 pub(crate) fn account_record() -> gateway_admin::model::accounts::AccountRecord {
     gateway_admin::model::accounts::AccountRecord {
         quota_paused: false,
+        import_source: None,
         quota_settings: Default::default(),
         auto_use_quota_credits: false,
         id: "acct_fixture".into(),

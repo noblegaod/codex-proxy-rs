@@ -20,6 +20,62 @@ pub(crate) fn oauth_identity_key(account: &gateway_core::account::ProviderAccoun
     hex::encode(hash.finalize())
 }
 
+/// 只比较显式根会话，不把线程、缓存键或上一轮响应当作会话 ID。
+pub(crate) fn validate_locked_session(
+    body: &Map<String, Value>,
+    context: &Map<String, Value>,
+    headers: &[gateway_core::engine::middleware::MiddlewareHeader],
+) -> Result<(), gateway_core::error::ProviderError> {
+    let session = account_session_with_headers(body, context, headers);
+    let mismatch =
+        |value: &str| !value.trim().is_empty() && Some(value.trim()) != session.as_deref();
+    let metadata = body.get("client_metadata");
+    let fields = [
+        context.get("session_id"),
+        body.get("session_id"),
+        metadata.and_then(|m| m.get("session_id")),
+    ];
+    let turn = [
+        context.get("turn_metadata"),
+        body.get("turn_metadata"),
+        body.get("x-codex-turn-metadata"),
+        metadata.and_then(|m| m.get("x-codex-turn-metadata")),
+        metadata.and_then(|m| m.get("turnMetadata")),
+        metadata.and_then(|m| m.get("turn_metadata")),
+    ];
+    if fields
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(mismatch)
+        || turn
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(gateway_protocol::openai::turn_metadata_session_id)
+            .any(|s| mismatch(&s))
+        || headers.iter().any(|h| {
+            if h.name().eq_ignore_ascii_case("session-id")
+                || h.name().eq_ignore_ascii_case("session_id")
+            {
+                return std::str::from_utf8(h.value()).map_or(true, mismatch);
+            }
+            h.name().eq_ignore_ascii_case("x-codex-turn-metadata")
+                && std::str::from_utf8(h.value())
+                    .ok()
+                    .and_then(gateway_protocol::openai::turn_metadata_session_id)
+                    .is_some_and(|s| mismatch(&s))
+        })
+    {
+        return Err(gateway_core::error::ProviderError::invalid_request(
+            "Conflicting session identifiers. Send one consistent session ID.",
+        )
+        .with_request_details("session_identity_conflict", Some("session_id"))
+        .with_retry_prohibited());
+    }
+    Ok(())
+}
+
 /// 只有能识别出的后代线程禁止迁移会话；没有身份的普通客户端沿用现有调度
 pub(crate) fn follows_session_with_headers(
     body: &Map<String, Value>,

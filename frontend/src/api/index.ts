@@ -16,6 +16,8 @@ export * from './modules/keys'
 // 登录与会话
 export * from './modules/login'
 
+export * from './modules/monitor'
+
 // 插件管理
 export * from './modules/plugins'
 

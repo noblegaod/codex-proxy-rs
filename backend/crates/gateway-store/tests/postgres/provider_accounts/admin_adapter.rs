@@ -330,6 +330,8 @@ async fn import_name_only_overrides_a_single_account_and_keeps_batch_names() {
             .import_provider_accounts(ImportProviderAccounts {
                 outbound_proxy: None,
                 settings: Some(AccountImportSettings {
+                    create_only: false,
+                    import_source: None,
                     platform_icon: None,
                     name: name.map(str::to_owned),
                     notes: None,
@@ -1323,6 +1325,8 @@ async fn platform_icon_is_owned_by_account_and_survives_credential_changes() {
     for (index, settings) in [
         None,
         Some(AccountImportSettings {
+            create_only: false,
+            import_source: None,
             platform_icon: None,
             name: None,
             notes: None,

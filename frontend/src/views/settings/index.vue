@@ -31,6 +31,7 @@ import ResetCreditCard from './components/ResetCreditCard.vue'
 import ResponseBodyLimitCard from './components/ResponseBodyLimitCard.vue'
 import RetryPolicyCard from './components/RetryPolicyCard.vue'
 import RotationStrategyCard from './components/RotationStrategyCard.vue'
+import SessionRoutingCard from './components/SessionRoutingCard.vue'
 import SettingsAccessSection from './components/settings-access/index.vue'
 import TokenRefreshCard from './components/TokenRefreshCard.vue'
 import WebSocketPoolCard from './components/WebSocketPoolCard.vue'
@@ -177,6 +178,13 @@ watch(section, (value) => {
   }
 }, { immediate: true })
 
+watch(() => !loading.value && route.hash === '#session-routing', async (ready) => {
+  if (ready) {
+    await nextTick()
+    document.getElementById('session-routing')?.scrollIntoView({ block: 'start' })
+  }
+}, { immediate: true })
+
 watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => {
   if (!ready)
     return
@@ -261,6 +269,7 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
               :disabled="disabled"
             />
             <TokenRefreshCard v-model:refresh-margin-seconds="refreshMarginSecondsValue" v-model:refresh-concurrency="refreshConcurrencyValue" />
+            <SessionRoutingCard id="session-routing" v-model="form.openaiRequestSettings.sessionRouting" :disabled="disabled" class="col-span-full" />
             <ErrorProtectionCard
               ref="protectionCard"
               v-model:account="form.accountErrorProtection"

@@ -12,6 +12,7 @@ where
     S: SessionState + Clone + Send + Sync + 'static,
 {
     Router::new()
+        .merge(super::credential_ops::router::<S>())
         .merge(super::schedules::router::<S>())
         .merge(super::import_tasks::router::<S>())
         .route("/api/admin/accounts", get(list_accounts::<S>))
@@ -242,6 +243,7 @@ async fn complete_account_authorization<S>(
 where
     S: SessionState + Send + Sync,
 {
+    let require_same_identity = request.require_same_identity;
     super::credentials::validate_platform_icons(
         &state,
         request
@@ -257,9 +259,16 @@ where
     let result = state
         .admin_services()
         .credentials()
-        .complete_authorization(&provider, command)
+        .complete_with_identity_policy(&provider, command, require_same_identity)
         .await
         .map_err(map_service_error)?;
+    if provider.as_str() == "openai" {
+        state
+            .admin_services()
+            .credential_ops()
+            .schedule(&result.account_id, "authorized")
+            .await;
+    }
     Ok(AdminResponse::new(
         StatusCode::CREATED,
         AdminEnvelope::ok(AccountMutationData::from(result)),
@@ -356,9 +365,18 @@ where
     let result = state
         .admin_services()
         .accounts()
-        .refresh(&auth.context().mutation_context(), account_id)
+        .refresh(&auth.context().mutation_context(), account_id.clone())
         .await
         .map_err(map_service_error)?;
+    if result.account.account.provider_kind.as_str() == "openai"
+        && result.account.account.authentication_kind == "oauth"
+    {
+        state
+            .admin_services()
+            .credential_ops()
+            .schedule(&account_id, "refreshed")
+            .await;
+    }
     let data = account_refresh_data(result, Utc::now(), time);
     Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
 }

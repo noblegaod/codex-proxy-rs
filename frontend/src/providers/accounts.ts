@@ -46,7 +46,7 @@ const providers: Record<BuiltinProvider, ProviderAccounts> = {
     ],
     callback: () => ({
       callbackLabel: t('accounts.onboarding.callbackAddress'),
-      callbackPlaceholder: 'http://localhost:1455/auth/callback?code=...&state=...',
+      callbackPlaceholder: 'http://127.0.0.1:1455/auth/callback?code=...&state=...',
       description: t('accounts.onboarding.callbackHelp'),
     }),
     apiKeyImportForm: OpenAiApiKeyImportForm,
@@ -112,7 +112,9 @@ export function oauthCallback(provider?: string) {
 
 export function importModeOptions(provider?: string) {
   const labels: Record<AccountImportMode, string> = {
-    oauth: formatAuthenticationLabel('oauth'),
+    oauth: provider === 'openai'
+      ? 'OAuth · 2FA'
+      : formatAuthenticationLabel('oauth'),
     api_key: formatAuthenticationLabel('api_key'),
     access_token: 'AT',
     refresh_token: 'RT',

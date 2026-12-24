@@ -123,6 +123,7 @@ pub(super) fn account_view(
         id: account.id.clone(),
         name: account.name,
         notes: account.notes,
+        import_source: account.import_source,
         provider: account.provider_kind.to_string(),
         groups: account
             .groups

@@ -45,11 +45,15 @@ const { t } = useI18n({ useScope: 'global' })
     :loading="loading"
     :empty-text="emptyText ?? t('usage.noUsageRecords')"
   >
-    <template #clientApiKeyName="{ displayValue }">
+    <template #clientApiKeyName="{ displayValue, row }">
       <span
         class="block max-w-full truncate font-mono text-z-sm leading-none font-bold text-z-text"
       >
         {{ displayValue }}
+      </span>
+      <span v-if="row.sub2apiActor" class="mt-1 block truncate font-mono text-z-xs text-z-text-secondary" :title="row.sub2apiActor">
+        Sub2 · {{ row.sub2apiActor }}
+        <span v-if="row.sub2apiSession" class="mt-1 block">S{{ row.sub2apiSession }}</span>
       </span>
     </template>
 

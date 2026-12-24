@@ -492,6 +492,32 @@ fn parse_import_authentication(
         _ if explicit.is_some() && kind != Some(CODEX_AUTHENTICATION_KIND_OAUTH) => {
             Err(CodexCredentialAdminError::InvalidCredential)
         }
+        Some("oauth")
+            if value.get("platform").and_then(Value::as_str) == Some("openai")
+                && value.get("credentials").is_some() =>
+        {
+            // Sub2API 的 extra 可能另有独立授权，不能与主账号凭据混用。
+            let mut tokens = parse_oauth_import_tokens(credentials)?;
+            let expires_at = tokens
+                .access_token
+                .as_deref()
+                .and_then(crate::credential::parse_access_token_expiration)
+                .or_else(|| {
+                    let expires = credentials.get("expires_at")?;
+                    let unix = expires
+                        .as_i64()
+                        .or_else(|| expires.as_str()?.parse().ok())?;
+                    DateTime::from_timestamp(unix, 0)
+                });
+            if expires_at.is_some_and(|expires| expires <= Utc::now()) {
+                // 复用原有 RT 补全流程，不将过期 AT 标记为已就绪。
+                tokens.access_token = None;
+                tokens.id_token = None;
+            } else {
+                tokens.access_token_expires_at = expires_at;
+            }
+            Ok(ParsedCodexAuthentication::OAuth(tokens))
+        }
         _ => parse_oauth_import_tokens(value).map(ParsedCodexAuthentication::OAuth),
     }
 }

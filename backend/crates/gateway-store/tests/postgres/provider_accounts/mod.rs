@@ -1983,6 +1983,8 @@ async fn account_notes_round_trip_and_survive_import_and_scheduling_updates() {
             },
             accounts: vec![account("acct_notes", "notes-user")],
             settings: Some(gateway_admin::model::accounts::AccountImportSettings {
+                create_only: false,
+                import_source: None,
                 platform_icon: None,
                 name: None,
                 notes: None,
@@ -2562,6 +2564,8 @@ async fn authorization_create_returns_existing_account_id_when_identity_is_upser
                 )
                 .unwrap(),
                 settings: Some(gateway_admin::model::accounts::AccountImportSettings {
+                    create_only: false,
+                    import_source: None,
                     platform_icon: None,
                     name: None,
                     notes: Some("  OAuth 新建备注  ".to_owned()),
@@ -3983,6 +3987,53 @@ async fn proxy_edit_preserves_an_inflight_token_refresh() {
 }
 
 #[tokio::test]
+async fn account_import_settings_reject_duplicate_source_with_a_different_identity() {
+    let Some(database) = TestDatabase::create("import_source").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    for (id, expected) in [("acct_source_a", true), ("acct_source_b", false)] {
+        let result = repository
+            .import_provider_accounts(ImportProviderAccounts {
+                settings: Some(gateway_admin::model::accounts::AccountImportSettings {
+                    create_only: true,
+                    import_source: Some("sub2api:example.org:123".to_owned()),
+                    platform_icon: None,
+                    name: None,
+                    notes: None,
+                    model_access: None,
+                    enabled: false,
+                    concurrency_limit: None,
+                    weight: gateway_core::account::AccountWeight::new(1).expect("weight"),
+                    group_ids: vec![],
+                }),
+                outbound_proxy: None,
+                scope: ProviderAccountAdminScope {
+                    provider_kind: "openai".to_owned(),
+                },
+                accounts: vec![account(id, id)],
+                audit: audit(id, "import", "provider_accounts"),
+            })
+            .await;
+        assert_eq!(result.is_ok(), expected);
+    }
+    assert_eq!(account_count(&database.pool, "acct_source_a").await, 1);
+    assert_eq!(account_count(&database.pool, "acct_source_b").await, 0);
+    let saved = repository
+        .load_provider_account("acct_source_a")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        saved.summary.import_source.as_deref(),
+        Some("sub2api:example.org:123")
+    );
+    assert!(!saved.summary.enabled);
+    assert_eq!(saved.summary.notes, None);
+    database.close().await;
+}
+
+#[tokio::test]
 async fn account_import_settings_apply_atomically_to_new_and_existing_identities() {
     use gateway_admin::model::accounts::AccountImportSettings;
     use gateway_core::account::{AccountConcurrencyLimit, AccountWeight};
@@ -4003,6 +4054,8 @@ async fn account_import_settings_apply_atomically_to_new_and_existing_identities
     .await
     .expect("seed group");
     let settings = AccountImportSettings {
+        create_only: false,
+        import_source: None,
         platform_icon: Some("DeepSeek".to_owned()),
         name: None,
         notes: Some("  批量新建\n团队备用  ".to_owned()),
@@ -4056,6 +4109,10 @@ async fn account_import_settings_apply_atomically_to_new_and_existing_identities
         .await
         .expect("existing account");
     for invalid_settings in [
+        AccountImportSettings {
+            create_only: true,
+            ..settings.clone()
+        },
         AccountImportSettings {
             group_ids: vec![
                 AccountGroupId::new("grp_00000000000000000000000000000092").expect("missing group"),

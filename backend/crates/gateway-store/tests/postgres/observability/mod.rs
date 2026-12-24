@@ -938,6 +938,30 @@ async fn usage_search_should_ignore_request_ids_and_preserve_exact_filters() {
     let range = ObservabilityRange::new(now - TimeDelta::hours(1), now + TimeDelta::hours(1))
         .expect("observability range");
 
+    sqlx::query(
+        "update model_requests set request_observation_json =
+         jsonb_set(request_observation_json, '{request,sub2apiActor}', to_jsonb('U42 / K7'::text)),
+         continuation_affinity_hash = repeat('ab', 32)
+         where id='req_observe_success'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let other = observability_repository(&database.pool)
+        .list_usage_records(UsageRecordQuery {
+            status: Default::default(),
+            range,
+            filter: UsageRecordFilter {
+                sub2api_actor: Some("U4".to_owned()),
+                ..Default::default()
+            },
+            current_page: 1,
+            page_size: ObservabilityPageSize::new(10).unwrap(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(other.total, 0);
+
     for search in [
         "req_observe",
         "req_observe_success",
@@ -947,6 +971,18 @@ async fn usage_search_should_ignore_request_ids_and_preserve_exact_filters() {
         assert_usage_search_ids(&database.pool, range, search, &[]).await;
     }
     for filter in [
+        UsageRecordFilter {
+            sub2api_actor: Some("U42".to_owned()),
+            ..Default::default()
+        },
+        UsageRecordFilter {
+            sub2api_actor: Some("k7".to_owned()),
+            ..Default::default()
+        },
+        UsageRecordFilter {
+            sub2api_actor: Some("Sabababababab".to_owned()),
+            ..Default::default()
+        },
         UsageRecordFilter {
             request_id: Some("req_observe_success".to_owned()),
             ..Default::default()
@@ -968,6 +1004,7 @@ async fn usage_search_should_ignore_request_ids_and_preserve_exact_filters() {
             .expect("exact request identity filter");
         assert_eq!(page.total, 1);
         assert_eq!(page.items[0].id, "req_observe_success");
+        assert_eq!(page.items[0].sub2api_actor.as_deref(), Some("U42 / K7"));
     }
     database.close().await;
 }
@@ -2183,6 +2220,7 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
                 model_contains: None,
                 client_api_key_name: None,
                 provider_account_search: Some("@example.invalid".to_owned()),
+                sub2api_actor: None,
                 client_api_key_ref: Some("key_observe".to_owned()),
                 request_id: Some("req_observe_success".to_owned()),
                 provider_account_ref: Some("acct_observe".to_owned()),

@@ -8,6 +8,7 @@ type AccountImportInputMode = 'access_token' | 'refresh_token' | 'json'
 export interface AccountCreateForm {
   name: string
   source: AccountCreateSource | null
+  migration?: { source: string, proxy: boolean, refreshHandoff?: boolean, document?: Record<string, unknown> }
   notes: string
   platformIcon?: string
   enabled: boolean
@@ -63,7 +64,9 @@ export function accountImportSettings(form: AccountCreateForm) {
           models: [...form.modelAccess.models],
         }
       : undefined,
-    enabled: form.enabled,
+    createOnly: form.migration ? true : undefined,
+    importSource: form.migration?.source || undefined,
+    enabled: form.migration ? false : form.enabled,
     ...scheduling,
     groupIds: [
       ...new Set(form.groupIds),

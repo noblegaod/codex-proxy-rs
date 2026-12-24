@@ -53,6 +53,8 @@ export function accountImportBatches(items: AccountImportParam[]): AccountImport
 
 export function mixedImportDocuments(text: string): AccountImportDocument[] {
   const value = parseJson(text)
+  if (isRecord(value) && (value.type === 'sub2api-cpr-config' || Array.isArray(value.accounts)))
+    throw new Error(t('navigation.ops.useSub'))
   if (!isRecord(value) || !Array.isArray(value.documents))
     throw new Error(t('accounts.import.batchImportFileMustBeCprMulti'))
   if (value.version !== 1)
@@ -88,6 +90,8 @@ export function accountImportDocuments(provider: string, mode: string, text: str
     return convert(mode, text).map(document => ({ provider, document }))
   }
   const value = parseJson(text)
+  if (isRecord(value) && (value.type === 'sub2api-cpr-config' || value.type === 'sub2api-cpr-accounts'))
+    throw new Error(t('navigation.ops.useSub'))
   // 原生快捷入口保留 CPR 文件展开，插件文档的字段含义由插件自己解释。
   if (isBuiltinProvider(provider) && isRecord(value) && Array.isArray(value.documents)) {
     const documents = mixedImportDocuments(text).filter(entry => entry.provider === provider)

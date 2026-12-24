@@ -115,6 +115,8 @@ impl<'a> ProviderSessionAffinityState<'a> {
             expected: self.binding.as_ref(),
             account: retained.unwrap_or(selected),
             ttl: self.policy.session_affinity_ttl(),
+            identity: None,
+            renewal_interval: std::time::Duration::ZERO,
         }
     }
 }

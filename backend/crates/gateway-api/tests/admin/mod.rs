@@ -313,6 +313,13 @@ impl ClientDistributionResolver for StaticClientDistribution {
 pub(super) struct AdminTestState(AdminServices);
 
 impl SessionState for AdminTestState {
+    fn live_requests(
+        &self,
+        _since: std::time::SystemTime,
+    ) -> gateway_core::engine::execution::LiveSnapshot {
+        gateway_core::engine::execution::LiveSnapshot::default()
+    }
+
     async fn platform_icon_names(&self) -> std::io::Result<std::collections::HashSet<String>> {
         Ok(["DeepSeek".to_owned()].into())
     }

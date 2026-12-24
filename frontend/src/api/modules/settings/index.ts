@@ -80,6 +80,16 @@ export function previewPromptRewrite(rule: PromptRewriteRule, text: string, opti
   })
 }
 
+export interface SessionRouting {
+  mode: 'key' | 'session' | 'locked' | 'sub2api_user'
+  clientKeyIds: string[]
+  creationMinutes: number
+  renewalMinutes: number
+  queueMinutes: number
+  adoptExisting: boolean
+  requireInstallation: boolean
+}
+
 export interface RuntimeSettings {
   providerSettings: Record<string, Record<string, unknown>>
   openaiWebsocketPool: OpenAiWebSocketPoolSettings
@@ -92,6 +102,7 @@ export interface RuntimeSettings {
 
   codexPrivacyPolicy: CodexPrivacyPolicy
   openaiRequestSettings: {
+    sessionRouting?: SessionRouting
     requestCountry: OpenAiRequestCountry
     oauthGuardianReviewModel: boolean
     residency: string | null

@@ -16,6 +16,82 @@ use super::super::accounts::{
 use super::service;
 
 #[tokio::test]
+async fn protected_renewal_rejects_identity_change_before_commit() {
+    let events = events();
+    let provider = FakeProviderAdmin::new("openai", events.clone());
+    let store = FakeAccountStore::new("openai", events.clone());
+    let services = service(provider.clone(), store.clone()).await;
+    let kind = gateway_core::routing::ProviderKind::new("openai").unwrap();
+    *provider.new_identity.lock().unwrap() =
+        Some(gateway_core::account::ProviderAccountIdentity::new(
+            "other-user".into(),
+            Some("other-workspace".into()),
+        ));
+    services
+        .credentials()
+        .for_provider(&kind)
+        .unwrap()
+        .start_authorization(StartAuthorization {
+            context: context("start"),
+            name: "existing".into(),
+            outbound_proxy: None,
+            reauthorization: Some(ProviderAccountId::new("acct_test").unwrap()),
+        })
+        .await
+        .unwrap();
+    let err = services
+        .credentials()
+        .complete_with_identity_policy(
+            &kind,
+            CompleteAuthorization {
+                context: context("finish"),
+                flow_id: "flow-test".into(),
+                callback_url: "http://localhost/callback?code=test&state=test".into(),
+                settings: None,
+            },
+            true,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), gateway_admin::model::AdminErrorKind::Conflict);
+    assert!(!recorded(&events).contains(&"store.commit_authorization"));
+    assert!(store.audit_requests().is_empty());
+}
+
+#[tokio::test]
+async fn inspections_persist_backoff_and_respect_pause() {
+    let log = events();
+    let store = FakeAccountStore::new("openai", log.clone());
+    let services = service(FakeProviderAdmin::new("openai", log.clone()), store.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let id = ProviderAccountId::new("acct_test").unwrap();
+    let ops = services.credential_ops();
+    ops.restore(dir.path()).await.unwrap();
+    ops.configure(&id, true).await.unwrap();
+    ops.inspect(&id, false).await.unwrap();
+    let snapshot = ops.states().await;
+    let row = &snapshot[id.as_str()];
+    assert_eq!(row.history[0].result, "empty");
+    assert_eq!(
+        row.next_at.unwrap() - row.history[0].at,
+        chrono::TimeDelta::minutes(5)
+    );
+    ops.inspect(&id, false).await.unwrap();
+    ops.inspect(&id, true).await.unwrap();
+    ops.configure(&id, false).await.unwrap();
+    let restarted = service(FakeProviderAdmin::new("openai", log), store).await;
+    let restored = restarted.credential_ops();
+    restored.restore(dir.path()).await.unwrap();
+    restored.inspect(&id, false).await.unwrap();
+    let snapshot = restored.states().await;
+    let row = &snapshot[id.as_str()];
+    assert_eq!(row.history.len(), 2);
+    assert_eq!(row.failures, 2);
+    assert!(row.next_at.is_none());
+    assert!(!row.enabled);
+}
+
+#[tokio::test]
 async fn openai_delete_should_commit_then_release_provider_resources() {
     let events = events();
     let provider = FakeProviderAdmin::new("openai", events.clone());

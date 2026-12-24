@@ -13,6 +13,8 @@ use serde::Deserialize;
 
 pub mod backup;
 mod bootstrap;
+mod credential_ops;
+pub use credential_ops::{CredentialOps, Inspection, InspectionState};
 pub mod freeze_recovery;
 pub mod model;
 pub mod ports;
@@ -222,9 +224,15 @@ pub struct AdminServices {
     _plugin_accounts: Arc<dyn PluginAccountAccess>,
     backups: Arc<dyn BackupService>,
     import_tasks: Arc<dyn ImportTasksService>,
+    credential_ops: Arc<CredentialOps>,
 }
 
 impl AdminServices {
+    #[must_use]
+    pub fn credential_ops(&self) -> &CredentialOps {
+        &self.credential_ops
+    }
+
     #[must_use]
     pub const fn timezone(&self) -> gateway_core::time::DeploymentTimeZone {
         self.timezone

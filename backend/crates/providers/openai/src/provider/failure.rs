@@ -896,6 +896,15 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
                 None => error,
             }
         }
+        CredentialSelectionError::SessionRouting { code, message } => provider_error(
+            ProviderErrorKind::SessionPolicyRestricted,
+            UpstreamSendState::NotSent,
+        )
+        .with_retry_prohibited()
+        .with_request_details(code, None)
+        .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+            *message, Some((*code).to_owned()), Some("invalid_request_error".to_owned()),
+        )),
         CredentialSelectionError::SessionMigrationBlocked => ProviderError::session_migration_blocked(),
         CredentialSelectionError::SessionPolicyRestricted => provider_error(
             ProviderErrorKind::SessionPolicyRestricted,

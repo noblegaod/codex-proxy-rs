@@ -21,6 +21,7 @@ pub(crate) fn store_usage_filter(filter: admin_observability::UsageFilter) -> Us
         model_contains: filter.model_contains,
         client_api_key_name: filter.client_api_key_name,
         provider_account_search: filter.provider_account_search,
+        sub2api_actor: filter.sub2api_actor,
         client_api_key_ref: filter.client_api_key_ref,
         request_id: filter.request_id,
         provider_account_ref: filter.provider_account_ref,
@@ -399,6 +400,8 @@ pub(crate) fn usage_list_record_from_row(
         outcome: admin_observability::RequestOutcome::new(get::<String>(row, "outcome")?)
             .map_err(|_| invalid("invalid request outcome"))?,
         client_api_key_name: get(row, "client_api_key_name")?,
+        sub2api_actor: get(row, "sub2api_actor")?,
+        sub2api_session: get(row, "sub2api_session")?,
         billing,
         id: get(row, "id")?,
         endpoint: get(row, "endpoint")?,

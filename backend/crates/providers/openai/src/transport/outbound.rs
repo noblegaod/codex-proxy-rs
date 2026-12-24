@@ -24,6 +24,11 @@ use super::{
 };
 
 impl CodexBackendClient {
+    pub(crate) fn with_locked_session(mut self, enabled: bool) -> Self {
+        self.locked_session = enabled;
+        self
+    }
+
     pub(crate) fn with_outbound_middleware(mut self, pipeline: Option<Pipeline>) -> Self {
         self.outbound_middleware = pipeline;
         self
@@ -89,6 +94,7 @@ impl CodexBackendClient {
             })
             .await
             .map_err(|error| CodexClientError::Outbound(Box::new(error)))?;
+        let original_headers = headers;
         let headers = prepared
             .header_map()
             .map_err(|error| CodexClientError::Outbound(Box::new(error)))?;
@@ -98,6 +104,12 @@ impl CodexBackendClient {
         let url = Url::parse(&uri.to_string()).map_err(|_| invalid_request())?;
         if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
             return Err(invalid_request());
+        }
+        if self.locked_session {
+            validate_locked_headers(&original_headers, &headers)?;
+            if method != Method::POST || Url::parse(&endpoint).as_ref() != Ok(&url) {
+                return Err(locked_identity_error());
+            }
         }
         let mut request = reqwest::Request::new(method, url);
         *request.headers_mut() = headers;
@@ -163,6 +175,12 @@ impl CodexBackendClient {
         let Target::WebSocket { uri: prepared_uri } = prepared.target else {
             return Err(invalid_request());
         };
+        if self.locked_session {
+            validate_locked_headers(&original_headers, &headers)?;
+            if uri != prepared_uri {
+                return Err(locked_identity_error());
+            }
+        }
         let endpoint = prepared_uri.to_string();
         let url = Url::parse(&endpoint).map_err(|_| invalid_request())?;
         if !matches!(url.scheme(), "ws" | "wss") || url.host_str().is_none() {
@@ -190,6 +208,44 @@ impl CodexBackendClient {
             .map_err(|_| invalid_request())?;
         Ok((Some(payload), profile))
     }
+}
+
+fn locked_identity_error() -> CodexClientError {
+    CodexClientError::Outbound(Box::new(
+        ProviderError::invalid_request(
+            "The outbound identity of a locked session cannot be changed.",
+        )
+        .with_retry_prohibited()
+        .with_request_details("session_outbound_identity_mismatch", None),
+    ))
+}
+
+pub(super) fn validate_locked_headers(
+    original: &HeaderMap,
+    prepared: &HeaderMap,
+) -> CodexClientResult<()> {
+    for name in [
+        "authorization",
+        "chatgpt-account-id",
+        "x-codex-installation-id",
+        "session-id",
+        "thread-id",
+        "x-codex-parent-thread-id",
+        "x-codex-turn-metadata",
+        "originator",
+        "x-openai-internal-codex-residency",
+        "x-openai-account-routing-override",
+        gateway_protocol::peer::ROUTE_HEADER,
+    ] {
+        if !original
+            .get_all(name)
+            .iter()
+            .eq(prepared.get_all(name).iter())
+        {
+            return Err(locked_identity_error());
+        }
+    }
+    Ok(())
 }
 
 fn invalid_request() -> CodexClientError {

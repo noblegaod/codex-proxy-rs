@@ -209,7 +209,17 @@ impl super::CredentialsService {
     pub async fn complete_authorization(
         &self,
         kind: &gateway_core::routing::ProviderKind,
+        command: CompleteAuthorization,
+    ) -> Result<CredentialMutationResult, AdminError> {
+        self.complete_with_identity_policy(kind, command, false)
+            .await
+    }
+
+    pub async fn complete_with_identity_policy(
+        &self,
+        kind: &gateway_core::routing::ProviderKind,
         mut command: CompleteAuthorization,
+        require_same_identity: bool,
     ) -> Result<CredentialMutationResult, AdminError> {
         let context = command.context.clone();
         let key = AuthorizationReceiptKey::new(kind.clone(), &command.flow_id, &context)?;
@@ -232,6 +242,17 @@ impl super::CredentialsService {
         let prepared =
             validate_authorization_commit(kind, &context, prepared, "provider authorization")
                 .await?;
+        if require_same_identity
+            && let crate::model::provider_credentials::PreparedAuthorizationCredential::Reauthorize(
+                rotation,
+            ) = &prepared.credential
+            && rotation.facts().replacement_identity.is_some()
+        {
+            prepared.abort().await?;
+            return Err(AdminError::conflict(
+                "登录用户或工作区与原账号不同，未覆盖原凭据，请重新发起授权",
+            ));
+        }
         let result = commit_authorization(
             self.accounts.as_ref(),
             prepared,

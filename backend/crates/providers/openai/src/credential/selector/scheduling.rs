@@ -26,6 +26,7 @@ use gateway_core::provider_ports::{
     ProviderSessionClaim, ProviderSessionExclusions, ProviderStoreError, session_migration_blocked,
 };
 use gateway_core::routing::{ProviderKind, UpstreamModelId};
+use gateway_core::settings::{SessionRouting, SessionRoutingMode};
 use gateway_protocol::request::Daybreak;
 use url::Url;
 
@@ -68,6 +69,9 @@ pub(crate) struct SelectCodexProviderEndpointCredential<'a> {
 pub(crate) struct GenerationConstraints<'a> {
     pub cyber_policy_session_key: Option<&'a ProviderSessionAffinityKey>,
     pub session_affinity: Option<&'a CodexSessionAffinity>,
+    pub routing: Option<&'a SessionRouting>,
+    pub locked_profile: Option<&'a crate::profile::CodexWireProfile>,
+    pub may_create: bool,
     pub requires_websocket: bool,
     pub guardian: bool,
     pub daybreak: Option<Daybreak>,
@@ -82,8 +86,119 @@ struct CredentialSelectionInput<'a> {
     attempt: &'a AttemptContext,
     session_affinity_key: Option<&'a ProviderSessionAffinityKey>,
     session_affinity_observation: Option<&'a CodexSessionAffinity>,
+    routing: Option<&'a SessionRouting>,
+    locked_profile: Option<&'a crate::profile::CodexWireProfile>,
+    may_create: bool,
     /// Codex Guardian 自动审批请求；仅在配置独立额度时使用审批容量池
     guardian: bool,
+}
+
+impl CredentialSelectionInput<'_> {
+    fn can_create_locked_route(&self) -> bool {
+        let Some(settings) = self.routing else {
+            return false;
+        };
+        if !self.may_create
+            || self.attempt.continuation_attempt() != ContinuationAttempt::None
+            || self.attempt.account_state_owner().is_some()
+        {
+            return false;
+        }
+        if settings.mode == SessionRoutingMode::Sub2apiUser {
+            return self
+                .session_affinity_observation
+                .is_some_and(|s| !s.follow_only());
+        }
+        if settings.creation_minutes == 0 {
+            return false;
+        }
+        let Some(session) = self
+            .session_affinity_observation
+            .filter(|s| !s.follow_only())
+            .and_then(CodexSessionAffinity::session_id)
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+            .filter(|s| s.get_version_num() == 7 && s.get_variant() == uuid::Variant::RFC4122)
+            .and_then(|s| s.get_timestamp())
+        else {
+            return false;
+        };
+        let (seconds, nanos) = session.to_unix();
+        let created = SystemTime::UNIX_EPOCH + Duration::new(seconds, nanos);
+        SystemTime::now()
+            .duration_since(created)
+            .is_ok_and(|age| age <= Duration::from_secs(u64::from(settings.creation_minutes) * 60))
+    }
+
+    fn locked_identity(
+        &self,
+        account: &ProviderAccount,
+        runtime: &CodexRuntimeCredential,
+    ) -> Result<Option<ProviderSessionAffinityKey>, CredentialSelectionError> {
+        let Some(profile) = self.locked_profile else {
+            return Ok(None);
+        };
+        let key = self.attempt.client_api_key_ref();
+        let installation =
+            profile.effective_installation_id(key, account.id(), &runtime.installation_id);
+        if self.routing.is_some_and(|r| r.require_installation) && installation.trim().is_empty() {
+            return Err(identity_mismatch());
+        }
+        Ok(Some(outbound_identity(
+            account,
+            &runtime.authentication,
+            profile,
+            &installation,
+            key,
+        )))
+    }
+}
+
+fn identity_mismatch() -> CredentialSelectionError {
+    CredentialSelectionError::SessionRouting {
+        code: "session_outbound_identity_mismatch",
+        message: "The outbound identity for this session is unavailable or has changed. Start a new session.",
+    }
+}
+
+// 只保存稳定身份摘要。版本升级、令牌续期和 Cookie 写回不应改变会话归属。
+fn outbound_identity(
+    account: &ProviderAccount,
+    auth: &CodexRuntimeAuthentication,
+    profile: &crate::profile::CodexWireProfile,
+    installation: &str,
+    key: &gateway_core::policy::ClientApiKeyId,
+) -> ProviderSessionAffinityKey {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let endpoint = match auth {
+        CodexRuntimeAuthentication::ApiKey(api) => api.configuration.base_url.as_str(),
+        CodexRuntimeAuthentication::OAuth(_) => "oauth",
+    };
+    for part in [
+        "cpr-session-owner-v1",
+        key.as_str(),
+        account.id().as_str(),
+        account.authentication_kind(),
+        account.upstream_user_id().unwrap_or_default(),
+        account.upstream_account_id().unwrap_or_default(),
+        account
+            .outbound_proxy()
+            .map_or("", |proxy| proxy.expose_url()),
+        endpoint,
+        installation,
+        &profile.originator,
+        profile.residency.as_deref().unwrap_or_default(),
+        profile
+            .account_routing_override
+            .as_deref()
+            .unwrap_or_default(),
+    ] {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    hash.update([profile.passthrough as u8, profile.client_kind as u8]);
+    ProviderSessionAffinityKey::try_new(hex::encode(hash.finalize()))
+        .expect("valid identity digest")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -397,6 +512,9 @@ impl CodexCredentialSelector {
             attempt: request.attempt,
             session_affinity_key: request.session_affinity_key,
             session_affinity_observation: None,
+            routing: None,
+            locked_profile: None,
+            may_create: false,
             guardian: false,
         };
         self.select_inner(
@@ -456,6 +574,9 @@ impl CodexCredentialSelector {
             attempt: request.attempt,
             session_affinity_key: request.session_affinity_key,
             session_affinity_observation: constraints.session_affinity,
+            routing: constraints.routing,
+            locked_profile: constraints.locked_profile,
+            may_create: constraints.may_create,
             guardian: constraints.guardian,
         };
         self.select_inner(
@@ -478,7 +599,24 @@ impl CodexCredentialSelector {
         policy: AccountSelectionPolicy,
     ) -> Result<(), CredentialSelectionError> {
         let selected_account = lease.account.id().clone();
-        if let Some(affinity) = session_affinity
+        if lease.locked_identity.is_some()
+            && session_affinity.map(CodexSessionAffinity::key) != lease.admitted_session.as_ref()
+        {
+            return Err(CredentialSelectionError::SessionRouting {
+                code: "session_identity_conflict",
+                message: "Session identity changed after account selection. Start a new session.",
+            });
+        }
+        if let (Some(identity), Some(key)) = (&lease.locked_identity, &lease.admitted_session) {
+            let current = self.lookup_session_affinity(key).await?;
+            if current.as_ref().is_none_or(|b| {
+                b.account_id() != &selected_account || b.identity() != Some(identity)
+            }) {
+                return Err(identity_mismatch());
+            }
+        }
+        if !lease.key_affinity
+            && let Some(affinity) = session_affinity
             && lease.admitted_session.as_ref() != Some(affinity.key())
         {
             let current = self.lookup_session_affinity(affinity.key()).await?;
@@ -490,6 +628,8 @@ impl CodexCredentialSelector {
                         key: affinity.key(),
                         expected: current.as_ref(),
                         account: &selected_account,
+                        identity: current.as_ref().and_then(ProviderSessionBinding::identity),
+                        renewal_interval: Duration::ZERO,
                         ttl: policy.session_affinity_ttl(),
                     }))
                     .await?
@@ -532,6 +672,9 @@ impl CodexCredentialSelector {
             attempt: request.attempt,
             session_affinity_key: request.session_affinity.map(CodexSessionAffinity::key),
             session_affinity_observation: request.session_affinity,
+            routing: None,
+            locked_profile: None,
+            may_create: false,
             guardian: false,
         };
         self.select_inner(&input, None, request.model).await
@@ -544,8 +687,11 @@ impl CodexCredentialSelector {
         model: CodexSelectionModel<'_>,
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
         let policy = request.attempt.account_selection_policy();
+        let locked = request.locked_profile.is_some();
         let follow_only = !request.attempt.is_diagnostic_required_account()
-            && policy.account_affinity() == AccountAffinity::Strict
+            && (locked
+                || (request.routing.is_none()
+                    && policy.account_affinity() == AccountAffinity::Strict))
             && request
                 .session_affinity_observation
                 .is_some_and(CodexSessionAffinity::follow_only);
@@ -571,9 +717,16 @@ impl CodexCredentialSelector {
                 };
                 return select(queue, Some(QueueRejection::Timeout)).await;
             }
-            let rejection = match select(policy.queue_policy(), None).await {
+            let mut queue = policy.queue_policy();
+            if let Some(routing) = request.routing
+                && routing.queue_minutes > 0
+            {
+                queue.timeout = Duration::from_secs(u64::from(routing.queue_minutes) * 60);
+            }
+            let rejection = match select(queue, None).await {
                 Err(CredentialSelectionError::QueueRejected(reason))
                     if !follow_only
+                        && !locked
                         && request.attempt.required_account().is_none()
                         && matches!(
                             request.attempt.continuation_attempt(),
@@ -615,7 +768,7 @@ impl CodexCredentialSelector {
             result = selection => result,
         };
         result.map_err(|error| {
-            if follow_only
+            if (follow_only || locked)
                 && !matches!(
                     error,
                     CredentialSelectionError::SessionBound(_)
@@ -815,13 +968,43 @@ impl CodexCredentialSelector {
         };
         let eligibility = request.attempt.account_eligibility();
         let diagnostic = eligibility.bypasses_local_eligibility();
-        let mut binding_key = request.session_affinity_key.filter(|_| !diagnostic);
-        let cache_preference = request
-            .session_affinity_observation
-            .is_some_and(CodexSessionAffinity::is_cache_preference);
-        let policy = request.attempt.account_selection_policy();
+        let mode = request.routing.map(|routing| routing.mode);
+        let locked = mode.is_some_and(SessionRoutingMode::locks_account);
+        let key_affinity = mode == Some(SessionRoutingMode::Key);
+        let client_binding = if key_affinity {
+            crate::credential::opaque_affinity_key(
+                "client-key",
+                request.attempt.client_api_key_ref().as_str(),
+            )
+        } else {
+            None
+        };
+        let mut binding_key = client_binding
+            .as_ref()
+            .or(request.session_affinity_key.filter(|_| !diagnostic));
+        let cache_preference = !key_affinity
+            && request
+                .session_affinity_observation
+                .is_some_and(CodexSessionAffinity::is_cache_preference);
+        if mode == Some(SessionRoutingMode::Session) && cache_preference {
+            binding_key = None;
+        }
+        if locked && (binding_key.is_none() || cache_preference) {
+            return Err(CredentialSelectionError::SessionRouting {
+                code: "session_id_required",
+                message: "An explicit session ID is required for locked routing.",
+            });
+        }
+        let mut policy = request.attempt.account_selection_policy();
+        if mode.is_some() {
+            policy = policy.with_account_affinity(if locked {
+                AccountAffinity::Strict
+            } else {
+                AccountAffinity::Preferred
+            });
+        }
         let affinity_mode = policy.account_affinity();
-        if follow_only {
+        if follow_only && !locked {
             // 关闭普通账号排队不能放开后代线程换号，沿用队列时间设置并保留有界人数
             queue_policy.max_waiting = if queue_policy.max_waiting == 0 {
                 1_000
@@ -895,6 +1078,7 @@ impl CodexCredentialSelector {
         };
         let mut refresh_candidates = false;
         let mut queued_binding = None;
+        let mut observed_locked = false;
         let mut snapshot_retries = 0;
         'capacity: loop {
             let binding = if let Some(key) = binding_key {
@@ -915,6 +1099,36 @@ impl CodexCredentialSelector {
             } else {
                 None
             };
+            if locked {
+                match binding.as_ref() {
+                    Some(current) => {
+                        observed_locked = true;
+                        if pinned_account.is_some_and(|id| id != current.account_id())
+                            || request
+                                .attempt
+                                .excluded_accounts()
+                                .contains(current.account_id())
+                        {
+                            return Err(CredentialSelectionError::SessionMigrationBlocked);
+                        }
+                        if current.identity().is_none()
+                            && !request.routing.is_some_and(|r| r.adopt_existing)
+                        {
+                            return Err(CredentialSelectionError::SessionRouting {
+                                code: "session_adoption_required",
+                                message: "This session predates locked routing. Start a new session.",
+                            });
+                        }
+                    }
+                    None if observed_locked || !request.can_create_locked_route() => {
+                        return Err(CredentialSelectionError::SessionRouting {
+                            code: "session_route_missing",
+                            message: "No current binding for this session. Start a new session.",
+                        });
+                    }
+                    None => {}
+                }
+            }
             let force_full = std::mem::take(&mut refresh_candidates);
             // 只有固定归属的等待者可缩小重查范围，可分流请求还需发现其他账号释放的容量
             let queued_account = waiting
@@ -948,7 +1162,20 @@ impl CodexCredentialSelector {
                 .as_ref()
                 .and_then(|_| binding.as_ref().map(ProviderSessionBinding::account_id));
             let projection_started = std::time::Instant::now();
+            let locked_owner = binding
+                .as_ref()
+                .filter(|_| locked)
+                .map(ProviderSessionBinding::account_id);
+            if let Some(id) = locked_owner
+                && !request
+                    .attempt
+                    .account_scope()
+                    .is_some_and(|scope| scope.allows(id))
+            {
+                return Err(CredentialSelectionError::SessionMigrationBlocked);
+            }
             let only_account = pinned_account
+                .or(locked_owner)
                 .or(queued_account.as_ref())
                 .or(projected_account);
             let accounts = self
@@ -1286,6 +1513,17 @@ impl CodexCredentialSelector {
             let cyber_policy_scope = self
                 .prepare_cyber_policy_scope(cyber_policy_session_key)
                 .await;
+            if let Some(owner) = locked_owner
+                && (!account_ids.contains(owner)
+                    || affinity.preferred_account().is_none()
+                    || cyber_policy_scope
+                        .as_ref()
+                        .and_then(|s| s.state.as_ref())
+                        .is_some_and(|state| state.excluded_accounts().contains(owner)))
+            {
+                return Err(CredentialSelectionError::SessionMigrationBlocked);
+            }
+            let follow_only = follow_only || locked_owner.is_some();
             let follow_account = bound_account.filter(|_| follow_only);
             let ownership = AccountScheduleOwnership {
                 bound_account: bound_account.filter(|_| !cache_preference),
@@ -1489,6 +1727,9 @@ impl CodexCredentialSelector {
                 };
                 affinity.observe_preferred_selection(selection.preferred());
                 let selected = selection.candidate();
+                if locked_owner.is_some_and(|owner| selected.account.id() != owner) {
+                    return Err(CredentialSelectionError::SessionMigrationBlocked);
+                }
                 let Some((account, runtime)) = self
                     .reload_for_lease(
                         request.attempt,
@@ -1509,6 +1750,13 @@ impl CodexCredentialSelector {
                 }
                 let allows_account_state_mutation =
                     eligibility.allows_account_state_mutation(account.enabled());
+                let locked_identity = request.locked_identity(&account, &runtime)?;
+                if let Some(expected) = binding.as_ref().and_then(ProviderSessionBinding::identity)
+                    && locked
+                    && locked_identity.as_ref() != Some(expected)
+                {
+                    return Err(identity_mismatch());
+                }
                 let guard = match self
                     .leases
                     .try_acquire(ProviderLeaseRequest::Scheduling(
@@ -1562,6 +1810,18 @@ impl CodexCredentialSelector {
                     key,
                     expected: binding.as_ref(),
                     account: binding_account,
+                    // 同一账号的原生辅助调用（例如图片轮次）不能清掉已有身份。
+                    identity: locked_identity.as_ref().or_else(|| {
+                        binding
+                            .as_ref()
+                            .filter(|b| b.account_id() == binding_account)
+                            .and_then(ProviderSessionBinding::identity)
+                    }),
+                    renewal_interval: Duration::from_secs(
+                        request
+                            .routing
+                            .map_or(0, |r| u64::from(r.renewal_minutes) * 60),
+                    ),
                     ttl: policy.session_affinity_ttl(),
                 });
                 // 插件委托与普通内置选号共享轮询，显式选择、亲和命中及等待不消耗位置
@@ -1656,6 +1916,8 @@ impl CodexCredentialSelector {
                     cyber_policy_scope,
                     allows_account_state_mutation,
                     affinity_telemetry,
+                    locked_identity,
+                    key_affinity,
                     admitted_session: binding_key.filter(|_| !cache_preference).cloned(),
                     capacity: capacity.map(AccountCapacitySnapshot::with_acquired_request),
                     guard,
@@ -1883,12 +2145,47 @@ pub struct CodexCredentialLease {
     allows_account_state_mutation: bool,
     affinity_telemetry: AffinityTelemetry,
     // 已准入请求允许完成；只有中间件改变会话身份时才需要再次认领
+    locked_identity: Option<ProviderSessionAffinityKey>,
+    key_affinity: bool,
     admitted_session: Option<ProviderSessionAffinityKey>,
     capacity: Option<AccountCapacitySnapshot>,
     guard: Box<dyn ProviderLeaseGuard>,
 }
 
 impl CodexCredentialLease {
+    pub(crate) fn validate_outbound_identity(
+        &self,
+        context: &AttemptContext,
+        profile: &crate::profile::CodexWireProfile,
+        installation: &str,
+        headers: &[gateway_core::engine::middleware::MiddlewareHeader],
+    ) -> Result<(), CredentialSelectionError> {
+        let Some(expected) = self.locked_identity.as_ref() else {
+            return Ok(());
+        };
+        if &outbound_identity(
+            &self.account,
+            &self.authentication,
+            profile,
+            installation,
+            context.client_api_key_ref(),
+        ) != expected
+            || headers.iter().any(|h| {
+                h.name().eq_ignore_ascii_case("authorization")
+                    || h.name().eq_ignore_ascii_case("chatgpt-account-id")
+                    || (h.name().eq_ignore_ascii_case("x-codex-installation-id")
+                        && h.value() != installation.as_bytes())
+            })
+        {
+            return Err(identity_mismatch());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn is_locked(&self) -> bool {
+        self.locked_identity.is_some()
+    }
+
     pub(crate) fn advertises_standard_cyber(&self, model: &UpstreamModelId) -> bool {
         self.catalog
             .as_ref()

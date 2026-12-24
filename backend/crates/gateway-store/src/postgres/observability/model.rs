@@ -39,6 +39,7 @@ pub(crate) fn observability_page_offset(
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UsageRecordFilter {
+    pub sub2api_actor: Option<String>,
     pub client_api_key_name: Option<String>,
     pub provider_account_search: Option<String>,
     pub client_api_key_ref: Option<String>,
@@ -62,6 +63,7 @@ impl UsageRecordFilter {
         self.search.is_some()
             || self.client_api_key_name.is_some()
             || self.provider_account_search.is_some()
+            || self.sub2api_actor.is_some()
     }
 
     pub fn validate(&self) -> StoreResult<()> {
@@ -74,6 +76,7 @@ impl UsageRecordFilter {
                 self.provider_account_search.as_deref(),
                 "provider account search filter",
             ),
+            (self.sub2api_actor.as_deref(), "Sub2API actor filter"),
             (self.client_api_key_ref.as_deref(), "client API key filter"),
             (self.request_id.as_deref(), "request ID filter"),
             (
