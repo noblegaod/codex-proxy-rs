@@ -30,6 +30,10 @@ enum Operation {
     Enable,
     Pause,
     Inspect,
+    EnableRecovery,
+    PauseRecovery,
+    Remove,
+    ResumeBudget,
 }
 
 async fn list<S: SessionState + Send + Sync>(
@@ -55,6 +59,10 @@ async fn update<S: SessionState + Send + Sync>(
         Operation::Enable => ops.configure(&id, true).await,
         Operation::Pause => ops.configure(&id, false).await,
         Operation::Inspect => ops.inspect(&id, true).await,
+        Operation::EnableRecovery => ops.configure_recovery(&id, true).await,
+        Operation::PauseRecovery => ops.configure_recovery(&id, false).await,
+        Operation::Remove => ops.remove(&id).await,
+        Operation::ResumeBudget => ops.resume_budget(&id).await,
     }
     .map_err(map_service_error)?;
     Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(true)))

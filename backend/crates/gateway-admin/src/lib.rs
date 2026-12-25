@@ -14,7 +14,9 @@ use serde::Deserialize;
 pub mod backup;
 mod bootstrap;
 mod credential_ops;
-pub use credential_ops::{CredentialOps, Inspection, InspectionRules, InspectionState};
+pub use credential_ops::{
+    CredentialOps, Inspection, InspectionRules, InspectionState, RecoveryState,
+};
 pub mod freeze_recovery;
 pub mod model;
 pub mod ports;

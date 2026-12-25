@@ -47,7 +47,7 @@ use gateway_admin::model::provider_credentials::{
 };
 use gateway_admin::model::quota_forecast::QuotaForecastObservation;
 use gateway_admin::ports::provider::{
-    PrivacyPolicyAdmin, ProviderAdmin, ProviderAdminError, ProviderAdminErrorKind,
+    CredentialProbe, PrivacyPolicyAdmin, ProviderAdmin, ProviderAdminError, ProviderAdminErrorKind,
 };
 use gateway_core::account::{
     CredentialRevision, LoadedCredential, NewProviderAccount, OpaqueProviderData,
@@ -999,6 +999,21 @@ impl ProviderAdmin for OpenAiAdminProvider {
                 credit: result.credit.map(project_reset_credit),
             })
             .map_err(map_reset_credits_error)
+    }
+
+    async fn probe_credential(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<CredentialProbe, ProviderAdminError> {
+        use crate::credential::CodexCredentialCatalogError::InspectionRejected;
+        let account = self.account(account_id).await?;
+        match self.catalog.inspect_models(&account).await {
+            Ok(count) => Ok(CredentialProbe::Models(count)),
+            Err(InspectionRejected(401)) => Ok(CredentialProbe::Unauthorized),
+            Err(InspectionRejected(403)) => Ok(CredentialProbe::Forbidden),
+            Err(InspectionRejected(429)) => Ok(CredentialProbe::RateLimited),
+            Err(error) => Err(map_catalog_error(error)),
+        }
     }
 
     async fn models(

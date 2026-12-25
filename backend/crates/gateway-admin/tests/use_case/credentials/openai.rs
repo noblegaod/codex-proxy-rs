@@ -142,6 +142,132 @@ async fn inspection_skips_do_not_count_as_failures_and_manual_checks_respect_pro
 }
 
 #[tokio::test]
+async fn inspection_recovery_survives_restart_and_stops_at_budget_without_enabling_a_paused_account()
+ {
+    use gateway_core::account::CredentialState;
+    let log = events();
+    let mut account = super::account_record("openai");
+    account.credential_state = CredentialState::Expired;
+    let store = FakeAccountStore::with_account(account.clone(), log.clone());
+    let provider = FakeProviderAdmin::new("openai", log.clone());
+    let services = service(provider.clone(), store.clone()).await;
+    let ops = services.credential_ops();
+    let dir = tempfile::tempdir().unwrap();
+    let id = ProviderAccountId::new("acct_test").unwrap();
+    ops.restore(dir.path()).await.unwrap();
+    let mut rules = ops.rules().await;
+    rules.refresh_limit = 1;
+    ops.set_rules(rules).await.unwrap();
+    ops.configure(&id, true).await.unwrap();
+    ops.configure_recovery(&id, true).await.unwrap();
+    ops.inspect(&id, false).await.unwrap();
+    assert!(
+        ops.states().await[id.as_str()]
+            .recovery
+            .queued_revision
+            .is_none()
+    );
+    ops.inspect(&id, true).await.unwrap();
+    ops.restore(dir.path()).await.unwrap();
+    assert_eq!(
+        ops.states().await[id.as_str()].recovery.queued_revision,
+        Some(1)
+    );
+    provider.fail_next(ProviderAdminErrorKind::Unavailable);
+    ops.inspect(&id, false).await.unwrap();
+    let row = &ops.states().await[id.as_str()];
+    assert!(row.enabled && row.recovery.exhausted);
+    assert_eq!(row.recovery.failures, 1);
+    assert_eq!(row.recovery.history[0].result, "unavailable");
+    ops.configure(&id, false).await.unwrap();
+    ops.resume_budget(&id).await.unwrap();
+    let row = &ops.states().await[id.as_str()];
+    assert!(!row.enabled && !row.recovery.exhausted);
+    assert!(row.recovery.cooldown_until.unwrap() > chrono::Utc::now());
+    assert!(row.next_at.is_none());
+    ops.remove(&id).await.unwrap();
+    ops.restore(dir.path()).await.unwrap();
+    assert!(ops.states().await.is_empty());
+    assert!(!recorded(&log).contains(&"store.commit_refresh"));
+}
+
+#[tokio::test]
+async fn inspection_rechecks_revision_and_never_renews_on_transient_failures() {
+    use gateway_core::account::CredentialState;
+    let log = events();
+    let mut account = super::account_record("openai");
+    let store = FakeAccountStore::with_account(account.clone(), log.clone());
+    let services = service(FakeProviderAdmin::new("openai", log.clone()), store.clone()).await;
+    let ops = services.credential_ops();
+    let id = ProviderAccountId::new("acct_test").unwrap();
+    let mut rules = ops.rules().await;
+    rules.failure_threshold = 1;
+    ops.set_rules(rules).await.unwrap();
+    ops.configure(&id, true).await.unwrap();
+    ops.configure_recovery(&id, true).await.unwrap();
+    ops.inspect(&id, false).await.unwrap();
+    assert_eq!(ops.states().await[id.as_str()].recovery.auth_failures, 0);
+    account.credential_state = CredentialState::Expired;
+    store.set_accounts(vec![account.clone()]);
+    ops.inspect(&id, true).await.unwrap();
+    assert_eq!(
+        ops.states().await[id.as_str()].recovery.queued_revision,
+        Some(1)
+    );
+    account.credential_revision = revision(2);
+    account.credential_state = CredentialState::Ready;
+    store.set_accounts(vec![account]);
+    ops.inspect(&id, false).await.unwrap();
+    assert!(
+        ops.states().await[id.as_str()]
+            .recovery
+            .queued_revision
+            .is_none()
+    );
+    assert!(!recorded(&log).contains(&"provider.prepare_refresh"));
+}
+
+#[tokio::test]
+async fn inspection_only_renews_after_consecutive_rejections_and_requires_fresh_verification() {
+    use gateway_admin::ports::provider::CredentialProbe;
+    let log = events();
+    let store = FakeAccountStore::new("openai", log.clone());
+    let provider = FakeProviderAdmin::new("openai", log.clone());
+    let services = service(provider.clone(), store).await;
+    let ops = services.credential_ops();
+    let id = ProviderAccountId::new("acct_test").unwrap();
+    ops.configure(&id, true).await.unwrap();
+    ops.configure_recovery(&id, true).await.unwrap();
+    for probe in [
+        CredentialProbe::Unauthorized,
+        CredentialProbe::RateLimited,
+        CredentialProbe::Forbidden,
+        CredentialProbe::Unauthorized,
+    ] {
+        *provider.probe.lock().unwrap() = probe;
+        ops.inspect(&id, true).await.unwrap();
+        assert!(
+            ops.states().await[id.as_str()]
+                .recovery
+                .queued_revision
+                .is_none()
+        );
+    }
+    ops.inspect(&id, true).await.unwrap();
+    ops.inspect(&id, false).await.unwrap();
+    let state = &ops.states().await[id.as_str()];
+    assert!(state.recovery.verifying);
+    assert_eq!(state.pending.as_deref(), Some("refreshed"));
+    assert!(recorded(&log).contains(&"store.commit_refresh"));
+    *provider.probe.lock().unwrap() = CredentialProbe::Models(12);
+    ops.inspect(&id, false).await.unwrap();
+    let state = &ops.states().await[id.as_str()];
+    assert!(!state.recovery.verifying);
+    assert_eq!(state.history[0].models, 12);
+    assert_eq!(state.recovery.history[0].result, "refreshed");
+}
+
+#[tokio::test]
 async fn openai_delete_should_commit_then_release_provider_resources() {
     let events = events();
     let provider = FakeProviderAdmin::new("openai", events.clone());

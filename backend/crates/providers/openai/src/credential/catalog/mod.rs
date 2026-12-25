@@ -293,6 +293,8 @@ pub enum CodexCredentialCatalogError {
     Credential(#[from] CredentialRepositoryError),
     #[error("Codex model catalog upstream query failed: {detail}")]
     Upstream { detail: String },
+    #[error("credential inspection returned HTTP {0}")]
+    InspectionRejected(u16),
     #[error("Codex model catalog storage is unavailable")]
     Store(#[from] StoreError),
     #[error("Codex model catalog cache is unavailable")]
@@ -330,6 +332,7 @@ struct CatalogRetry {
 enum CatalogFetchMode {
     Discovery,
     Recovery,
+    Inspection,
 }
 
 #[derive(Default)]
@@ -630,6 +633,20 @@ impl CodexCredentialCatalogService {
         Ok(ProviderCatalogCacheKey::new(provider_kind, scope.clone()))
     }
 
+    // 巡检不读取或写回共享目录，避免缓存命中代替本次鉴权
+    pub(crate) async fn inspect_models(
+        &self,
+        account: &ProviderAccount,
+    ) -> Result<usize, CodexCredentialCatalogError> {
+        self.snapshot_after_cookies(std::slice::from_ref(account))
+            .await?;
+        let client = self.discovery_client().await?;
+        let catalog = self
+            .fetch_account_models(&client, account, CatalogFetchMode::Inspection)
+            .await?;
+        Ok(catalog.models.len())
+    }
+
     async fn fetch_account_models(
         &self,
         client: &CodexBackendClient,
@@ -680,6 +697,14 @@ impl CodexCredentialCatalogService {
                     })?
             }
             CatalogFetchMode::Recovery => fetch.await,
+            CatalogFetchMode::Inspection => match fetch.await {
+                Err(crate::transport::CodexClientError::Upstream { status, .. }) => {
+                    return Err(CodexCredentialCatalogError::InspectionRejected(
+                        status.as_u16(),
+                    ));
+                }
+                result => result,
+            },
         }
         .map_err(|error| CodexCredentialCatalogError::Upstream {
             detail: error.to_string(),

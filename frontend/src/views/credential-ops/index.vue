@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { Account, Inspection, InspectionRules, InspectionState } from '@/api'
-import { ZButton, ZCard, ZCheckbox, ZDialog, ZFormItem, ZInput, ZInputNumber, ZPageHeader, ZSwitch } from '@codex-proxy/ui'
+import type { Account, Inspection, InspectionAction, InspectionRules, InspectionState } from '@/api'
+import { ZButton, ZCard, ZCheckbox, ZDialog, ZFormItem, ZInput, ZInputNumber, ZPageHeader, ZSegmented, ZSwitch } from '@codex-proxy/ui'
 import { Plus, RefreshCw } from '@lucide/vue'
 import { computed, onMounted, onScopeDispose, ref, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -47,28 +47,160 @@ const ruleFields = computed(() => [
     label: t('navigation.ops.cooldownMinutes'),
     max: 10080,
   },
+  {
+    key: 'refreshLimit',
+    label: t('navigation.ops.refreshLimit'),
+    max: 20,
+  },
+  {
+    key: 'maxBackoffMinutes',
+    label: t('navigation.ops.maxBackoffMinutes'),
+    max: 10080,
+  },
+  {
+    key: 'concurrency',
+    label: t('navigation.ops.concurrency'),
+    max: 16,
+  },
 ] as const)
+const confirmation = shallowRef<{ account: Account, action: 'resume_budget' | 'remove' }>()
 const historyId = shallowRef('')
 const controller = new AbortController()
 let generation = 0
 let timer: ReturnType<typeof setInterval>
-const attentionOnly = shallowRef(false)
 const loginOnly = shallowRef(useRoute().query.review === 'login')
+const filter = shallowRef(loginOnly.value ? 'all' : 'managed')
 const loginCount = computed(() => accounts.value.filter(requiresAuthorization).length)
 function needsAttention(a: Account) {
-  return a.status === 'error' || (a.enabled && (a.outboundProxySummary?.enabled === false
-    || (rules.value && (states.value[a.id]?.failures ?? 0) >= rules.value.failureThreshold)))
+  const state = states.value[a.id]
+  return a.status === 'error' || state?.recovery.exhausted || (a.enabled && (a.outboundProxySummary?.enabled === false
+    || state?.history[0]?.result === 'forbidden' || (state?.failures ?? 0) >= (rules.value?.failureThreshold ?? 2)))
 }
-const rows = computed(() => accounts.value.filter(a => (!loginOnly.value || requiresAuthorization(a)) && (!attentionOnly.value || needsAttention(a))
-  && `${a.name} ${a.email ?? ''}`.toLowerCase().includes(search.value.trim().toLowerCase())))
+function healthy(a: Account) {
+  const state = states.value[a.id]
+  return a.enabled && state?.enabled && state.history[0]?.result === 'ok' && !state.pending && !needsAttention(a)
+}
+function active(a: Account) {
+  const recovery = states.value[a.id]?.recovery
+  return recovery && (recovery.queuedRevision != null || recovery.history[0]?.result === 'running' || recovery.verifying)
+}
+const managed = computed(() => accounts.value.filter(a => states.value[a.id]))
+const stats = computed(() => [
+  {
+    label: t('navigation.ops.managed'),
+    count: managed.value.length,
+  },
+  {
+    label: t('navigation.ops.healthy'),
+    count: managed.value.filter(healthy).length,
+  },
+  {
+    label: t('navigation.ops.attentionOnly'),
+    count: managed.value.filter(needsAttention).length,
+  },
+  {
+    label: t('navigation.ops.active'),
+    count: managed.value.filter(active).length,
+  },
+])
+const filters = computed(() => [
+  {
+    label: t('navigation.ops.managed'),
+    value: 'managed',
+  },
+  {
+    label: t('navigation.ops.healthy'),
+    value: 'healthy',
+  },
+  {
+    label: t('navigation.ops.attentionOnly'),
+    value: 'attention',
+  },
+  {
+    label: t('navigation.ops.paused'),
+    value: 'paused',
+  },
+  {
+    label: t('navigation.ops.available'),
+    value: 'available',
+  },
+  {
+    label: t('common.status.all'),
+    value: 'all',
+  },
+])
+const rows = computed(() => accounts.value.filter((a) => {
+  const state = states.value[a.id]
+  if (loginOnly.value && !requiresAuthorization(a))
+    return false
+  if (filter.value === 'available' && state)
+    return false
+  if (filter.value !== 'available' && filter.value !== 'all' && !state)
+    return false
+  if (filter.value === 'healthy' && !healthy(a))
+    return false
+  if (filter.value === 'attention' && !needsAttention(a))
+    return false
+  if (filter.value === 'paused' && state?.enabled)
+    return false
+  return [
+    a.id,
+    a.email,
+    a.name,
+    a.status,
+    a.outboundProxySummary?.name,
+    state?.history[0]?.result,
+    recoveryLabel(a),
+  ]
+    .join(' ')
+    .toLowerCase()
+    .includes(search.value.trim().toLowerCase())
+}))
 const selected = computed(() => accounts.value.find(a => a.id === historyId.value))
+const history = computed(() => {
+  const state = states.value[historyId.value]
+  return state
+    ? [
+        ...state.history,
+        ...state.recovery.history,
+      ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+    : []
+})
+function recoveryLabel(a: Account) {
+  const state = states.value[a.id]
+  if (!state)
+    return t('navigation.ops.available')
+  const r = state.recovery
+  if (r.history[0]?.result === 'running')
+    return t('navigation.ops.running')
+  if (r.verifying)
+    return t('navigation.ops.verifying')
+  if (r.exhausted)
+    return t('navigation.ops.exhausted')
+  if (!state.enabled)
+    return t('navigation.ops.paused')
+  if (!r.enabled)
+    return t('navigation.ops.recoveryOff')
+  if (!a.enabled || a.outboundProxySummary?.enabled === false || !a.hasRefreshToken)
+    return t('navigation.ops.blocked')
+  if (r.queuedRevision != null)
+    return t('navigation.ops.queued')
+  if (r.cooldownUntil && Date.parse(r.cooldownUntil) > Date.now()) {
+    return t('navigation.ops.cooldown', {
+      time: time(r.cooldownUntil),
+    })
+  }
+  if (r.authFailures)
+    return t('navigation.ops.authCount', { count: r.authFailures, limit: rules.value?.failureThreshold })
+  return verdict(state.history[0])
+}
 const columns = computed(() => [
   t('navigation.ops.account'),
   t('navigation.ops.state'),
   t('navigation.ops.expiry'),
-  t('navigation.ops.auto'),
+  t('navigation.ops.switches'),
   t('navigation.ops.last'),
-  t('navigation.ops.next'),
+  t('navigation.ops.recovery'),
   t('navigation.ops.actions'),
 ])
 const sources = computed<Record<string, string>>(() => ({
@@ -76,8 +208,8 @@ const sources = computed<Record<string, string>>(() => ({
   scheduled: t('navigation.ops.scheduled'),
   authorized: t('navigation.ops.authorized'),
   refreshed: t('navigation.ops.refreshed'),
+  auto_refresh: t('navigation.ops.autoRefresh'),
 }))
-const attention = computed(() => accounts.value.filter(needsAttention).length)
 
 function time(value?: string | null) {
   return value
@@ -95,6 +227,12 @@ function verdict(event?: Inspection) {
     return t('navigation.ops.never')
   const labels: Record<string, string> = {
     ok: t('navigation.ops.passed', { count: event.models }),
+    unauthorized: t('navigation.ops.unauthorized'),
+    forbidden: t('navigation.ops.forbidden'),
+    running: t('navigation.ops.running'),
+    interrupted: t('navigation.ops.interrupted'),
+    superseded: t('navigation.ops.superseded'),
+    refreshed: t('navigation.ops.renewed'),
     timeout: t('common.errors.timeout'),
     rate_limited: t('common.status.rateLimited'),
     banned: t('accounts.fields.accountUnavailable'),
@@ -106,6 +244,14 @@ function verdict(event?: Inspection) {
     unavailable: t('navigation.ops.unavailable'),
     empty: t('navigation.ops.empty'),
     conflict: t('accounts.actions.staleSelection'),
+  }
+  if (event.source === 'auto_refresh' && ![
+    'refreshed',
+    'running',
+    'interrupted',
+    'superseded',
+  ].includes(event.result)) {
+    return t('navigation.ops.refreshFailed', { code: event.result })
   }
   return labels[event.result] ?? `${t('navigation.ops.failed')} · ${event.result}`
 }
@@ -148,6 +294,7 @@ async function saveRules() {
     return
   busy.value = 'rules'
   try {
+    draft.value.maxBackoffMinutes = Math.max(draft.value.maxBackoffMinutes, draft.value.cooldownMinutes)
     rules.value = await saveInspectionRules(draft.value)
     draft.value = undefined
     notification.success({
@@ -160,7 +307,7 @@ async function saveRules() {
   }
 }
 
-async function perform(a: Account, action: 'enable' | 'pause' | 'inspect' | 'refresh') {
+async function perform(a: Account, action: InspectionAction | 'refresh') {
   if (busy.value)
     return
   busy.value = a.id
@@ -173,6 +320,9 @@ async function perform(a: Account, action: 'enable' | 'pause' | 'inspect' | 'ref
     }
     else {
       await runInspection(a.id, action)
+      confirmation.value = undefined
+      if (action === 'enable' && filter.value === 'available')
+        filter.value = 'managed'
     }
   }
   catch {
@@ -202,13 +352,19 @@ onScopeDispose(() => {
 <template>
   <div class="flex h-page min-h-min! w-full flex-none! flex-col gap-4">
     <ZPageHeader :title="t('navigation.ops.title')" :description="t('navigation.ops.description')" />
+    <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <ZCard v-for="stat in stats" :key="stat.label">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-z-sm text-z-text-secondary">{{ stat.label }}</span>
+          <strong class="text-xl tabular-nums">{{ stat.count }}</strong>
+        </div>
+      </ZCard>
+    </div>
     <ZCard>
       <template #header>
         <div class="flex flex-wrap items-center gap-3">
           <ZInput v-model="search" clearable class="max-w-64" :placeholder="t('navigation.ops.search')" :aria-label="t('navigation.ops.search')" />
-          <ZCheckbox v-model="loginOnly" :label="t('navigation.monitor.pendingLogin', { count: loginCount })" />
-          <ZCheckbox v-model="attentionOnly" :label="t('navigation.ops.attentionOnly')" />
-          <span class="text-z-sm text-z-text-secondary">{{ t('navigation.ops.counts', { total: accounts.length, attention }) }}</span>
+          <ZCheckbox v-model="loginOnly" :label="t('navigation.monitor.pendingLogin', { count: loginCount })" @update:model-value="$event && (filter = 'all')" />
           <ZButton class="ml-auto" :loading="loading" @click="load()">
             <template #icon>
               <RefreshCw class="size-4" />
@@ -217,6 +373,9 @@ onScopeDispose(() => {
           </ZButton>
           <ZButton :disabled="!!busy || failed || !rules" @click="rules && (draft = { ...rules })">
             {{ t('navigation.ops.rules') }}
+          </ZButton>
+          <ZButton @click="filter = 'available'; loginOnly = false; search = ''">
+            {{ t('navigation.ops.addExisting') }}
           </ZButton>
           <a href="https://session.ameng2027.xyz/" target="_blank" rel="noopener noreferrer" class="text-z-sm text-z-primary hover:underline">
             Session Studio ↗
@@ -236,6 +395,12 @@ onScopeDispose(() => {
           </ZButton>
         </div>
       </template>
+      <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <div class="overflow-x-auto">
+          <ZSegmented v-model="filter" :options="filters" />
+        </div>
+        <span v-if="rules" class="text-z-xs text-z-text-secondary">{{ t('navigation.ops.ruleSummary', { interval: rules.intervalMinutes, threshold: rules.failureThreshold, concurrency: rules.concurrency }) }}</span>
+      </div>
       <p v-if="loginOnly || loginCount" class="mb-3 text-z-sm text-z-text-secondary">
         {{ t('navigation.monitor.renewal') }}
       </p>
@@ -293,22 +458,47 @@ onScopeDispose(() => {
                 </div>
               </td>
               <td class="px-3">
-                <ZSwitch :model-value="!!states[a.id]?.enabled" :aria-label="`${a.name} ${t('navigation.ops.auto')}`" :disabled="!!busy || failed" @update:model-value="perform(a, $event ? 'enable' : 'pause')" />
+                <div v-if="states[a.id]" class="grid gap-1">
+                  <div class="flex items-center gap-2">
+                    <ZSwitch :model-value="!!states[a.id]?.enabled" :aria-label="`${a.name} ${t('navigation.ops.auto')}`" :disabled="!!busy || failed" @update:model-value="perform(a, $event ? 'enable' : 'pause')" />
+                    {{ t('navigation.ops.auto') }}
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <ZSwitch :model-value="states[a.id].recovery.enabled" :aria-label="`${a.name} ${t('navigation.ops.autoRefresh')}`" :disabled="!!busy || failed || (!a.hasRefreshToken && !states[a.id].recovery.enabled)" @update:model-value="perform(a, $event ? 'enable_recovery' : 'pause_recovery')" />
+                    {{ t('navigation.ops.autoRefresh') }}
+                  </div>
+                </div>
+                <span v-else>—</span>
               </td>
               <td class="px-3">
-                <ZButton size="small" variant="text" @click="historyId = a.id">
+                <ZButton size="small" variant="text" :disabled="!states[a.id]" @click="historyId = a.id">
                   {{ verdict(states[a.id]?.history[0]) }}
                 </ZButton>
                 <div class="text-z-xs text-z-text-secondary" :class="{ 'text-z-error-text': rules && states[a.id]?.failures >= rules.failureThreshold }">
                   {{ time(states[a.id]?.history[0]?.at) }}
                   <span v-if="states[a.id]?.failures"> · {{ t('navigation.ops.failures', { count: states[a.id]?.failures }) }}</span>
                 </div>
+                <span class="text-z-xs text-z-text-secondary">{{ t('navigation.ops.next') }} · {{ states[a.id]?.pending ? t('navigation.ops.pending') : time(states[a.id]?.nextAt) }}</span>
               </td>
               <td class="px-3">
-                {{ states[a.id]?.pending ? t('navigation.ops.pending') : time(states[a.id]?.nextAt) }}
+                <template v-if="states[a.id]">
+                  <div :class="{ 'text-z-error-text': states[a.id].recovery.exhausted }">
+                    {{ recoveryLabel(a) }}
+                  </div>
+                  <div class="text-z-xs text-z-text-secondary">
+                    {{ t('navigation.ops.budget', { count: states[a.id].recovery.failures, limit: rules?.refreshLimit }) }}
+                  </div>
+                  <div v-if="states[a.id].recovery.history[0]" class="text-z-xs text-z-text-secondary">
+                    {{ time(states[a.id].recovery.history[0].at) }} · {{ verdict(states[a.id].recovery.history[0]) }}
+                  </div>
+                </template>
+                <span v-else>—</span>
               </td>
               <td class="px-3">
-                <div class="flex items-center gap-2">
+                <ZButton v-if="!states[a.id]" size="small" type="primary" :disabled="!!busy || failed" @click="perform(a, 'enable')">
+                  {{ t('navigation.ops.addExisting') }}
+                </ZButton>
+                <div v-else class="flex max-w-80 flex-wrap items-center gap-1">
                   <ZButton size="small" :loading="busy === a.id" :disabled="!!busy || failed" @click="perform(a, 'inspect')">
                     {{ t('navigation.ops.inspect') }}
                   </ZButton>
@@ -317,6 +507,12 @@ onScopeDispose(() => {
                   </ZButton>
                   <ZButton size="small" :type="requiresAuthorization(a) ? 'primary' : 'default'" :disabled="!!busy || failed || !a.capabilities.reauthorize" @click="modal?.reauthorize(a)">
                     {{ t('accounts.actions.reauthorize') }}
+                  </ZButton>
+                  <ZButton v-if="states[a.id].recovery.exhausted" size="small" :disabled="!!busy || failed || states[a.id].recovery.verifying" @click="confirmation = { account: a, action: 'resume_budget' }">
+                    {{ t('navigation.ops.resume') }}
+                  </ZButton>
+                  <ZButton size="small" variant="text" :disabled="!!busy || failed" @click="confirmation = { account: a, action: 'remove' }">
+                    {{ t('navigation.ops.remove') }}
                   </ZButton>
                 </div>
               </td>
@@ -329,11 +525,21 @@ onScopeDispose(() => {
       </p>
     </ZCard>
     <AccountCreateModal ref="modal" :groups="groups" :groups-loading="groupsLoading" :reload="load" />
+    <ZDialog v-if="confirmation" :model-value="true" :title="confirmation.account.name" :description="confirmation.action === 'remove' ? t('navigation.ops.removeHint') : t('navigation.ops.resumeHint')" width="28rem" @update:model-value="!busy && (confirmation = undefined)">
+      <template #footer>
+        <ZButton :disabled="!!busy" @click="confirmation = undefined">
+          {{ t('common.actions.cancel') }}
+        </ZButton>
+        <ZButton type="primary" :loading="!!busy" @click="perform(confirmation.account, confirmation.action)">
+          {{ confirmation.action === 'remove' ? t('navigation.ops.remove') : t('navigation.ops.resume') }}
+        </ZButton>
+      </template>
+    </ZDialog>
     <ZDialog v-if="draft" :model-value="true" :title="t('navigation.ops.rules')" :description="t('navigation.ops.rulesHint')" width="34rem" @update:model-value="!busy && (draft = undefined)">
       <div class="grid gap-4 sm:grid-cols-2">
         <ZFormItem v-for="field in ruleFields" :key="field.key" :label="field.label">
           <ZInputNumber
-            v-model="draft[field.key]" :min="1" :max="field.max"
+            v-model="draft[field.key]" :min="field.key === 'maxBackoffMinutes' ? draft.cooldownMinutes : 1" :max="field.max"
             :value-on-clear="rules?.[field.key]" step-strictly :disabled="!!busy" :aria-label="field.label"
           />
         </ZFormItem>
@@ -349,12 +555,13 @@ onScopeDispose(() => {
     </ZDialog>
     <ZDialog v-if="selected" :model-value="true" :title="t('navigation.ops.history')" :description="selected.name" @update:model-value="historyId = ''">
       <div class="max-h-96 overflow-y-auto">
-        <div v-for="event in states[historyId]?.history" :key="event.at" class="flex flex-wrap justify-between gap-3 py-2 text-z-sm">
+        <div v-for="event in history" :key="event.at" class="flex flex-wrap justify-between gap-3 py-2 text-z-sm">
           <span>{{ time(event.at) }}</span>
           <span>{{ sources[event.source] }}</span>
           <span>{{ verdict(event) }}</span>
+          <span v-if="event.elapsedMs">{{ event.elapsedMs }} ms</span>
         </div>
-        <p v-if="!states[historyId]?.history.length">
+        <p v-if="!history.length">
           {{ t('navigation.ops.never') }}
         </p>
       </div>

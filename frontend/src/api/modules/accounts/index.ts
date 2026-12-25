@@ -25,6 +25,7 @@ export type {
   AccountOAuthStartResponse,
   ImportItemStatus,
   Inspection,
+  InspectionAction,
   InspectionRules,
   InspectionState,
 } from './credentials'

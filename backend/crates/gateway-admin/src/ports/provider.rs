@@ -92,6 +92,15 @@ pub enum ProviderAdminErrorKind {
     Internal,
 }
 
+/// 独立巡检只返回新鲜目录大小或明确的上游拒绝类型
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialProbe {
+    Models(usize),
+    Unauthorized,
+    Forbidden,
+    RateLimited,
+}
+
 /// 不携带 OAuth 请求材料的管理错误
 ///
 /// `message` 是 Provider 局部诊断，可能包含原始上游正文；通用管理用例不得自动把它作为公开文案
@@ -527,6 +536,13 @@ pub trait ProviderAdmin: Send + Sync {
         &self,
         _command: ConsumeProviderResetCredit,
     ) -> Result<ProviderResetCreditResult, ProviderAdminError> {
+        Err(ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))
+    }
+
+    async fn probe_credential(
+        &self,
+        _account_id: &ProviderAccountId,
+    ) -> Result<CredentialProbe, ProviderAdminError> {
         Err(ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))
     }
 

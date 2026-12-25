@@ -91,6 +91,7 @@ pub(super) struct FakeProviderAdmin {
     quota: Mutex<ProviderQuota>,
     quota_refresh_account: Mutex<Option<(Arc<FakeAccountStore>, AccountRecord)>>,
     current_credential_revision: Mutex<Revision>,
+    pub(super) probe: Mutex<gateway_admin::ports::provider::CredentialProbe>,
     pub(super) new_identity: Mutex<Option<gateway_core::account::ProviderAccountIdentity>>,
     reset_credit_commands: Mutex<Vec<ConsumeProviderResetCredit>>,
     reset_credits: Mutex<Vec<gateway_admin::model::provider_credentials::ProviderResetCredit>>,
@@ -129,6 +130,7 @@ impl FakeProviderAdmin {
             quota: Mutex::new(empty_quota()),
             quota_refresh_account: Mutex::new(None),
             current_credential_revision: Mutex::new(revision(1)),
+            probe: Mutex::new(gateway_admin::ports::provider::CredentialProbe::Models(0)),
             new_identity: Mutex::new(None),
             reset_credit_commands: Mutex::new(Vec::new()),
             reset_credits: Mutex::default(),
@@ -612,6 +614,13 @@ impl ProviderAdmin for FakeProviderAdmin {
                 plan_type: fields.get("plan")?.as_str().map(str::to_owned),
             },
         )
+    }
+
+    async fn probe_credential(
+        &self,
+        _: &ProviderAccountId,
+    ) -> Result<gateway_admin::ports::provider::CredentialProbe, ProviderAdminError> {
+        Ok(*self.probe.lock().unwrap())
     }
 
     async fn models(

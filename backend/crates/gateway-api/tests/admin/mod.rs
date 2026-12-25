@@ -1266,9 +1266,15 @@ impl ClientKeyVerifier for UnusedClientKeyVerifier {
 impl AccountStore for UnusedStore {
     async fn load_account_record(
         &self,
-        _: &gateway_core::account::ProviderAccountId,
+        id: &gateway_core::account::ProviderAccountId,
     ) -> AdminStoreResult<Option<gateway_admin::model::accounts::AccountRecord>> {
-        Err(unavailable("account"))
+        Ok(self
+            .account
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|item| item.account.id == id.as_str())
+            .map(|item| item.account.clone()))
     }
 
     async fn account_exists(&self, id: &str) -> AdminStoreResult<bool> {

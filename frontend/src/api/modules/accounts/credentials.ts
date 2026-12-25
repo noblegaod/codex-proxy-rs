@@ -86,7 +86,10 @@ interface AccountOAuthCompleteParam {
   callbackUrl: string
 }
 
+export type InspectionAction = 'enable' | 'pause' | 'inspect' | 'enable_recovery' | 'pause_recovery' | 'resume_budget' | 'remove'
+
 export interface Inspection {
+  elapsedMs: number
   at: string
   result: string
   source: string
@@ -98,6 +101,16 @@ export interface InspectionState {
   nextAt: string | null
   pending: string | null
   failures: number
+  recovery: {
+    enabled: boolean
+    authFailures: number
+    failures: number
+    exhausted: boolean
+    cooldownUntil: string | null
+    queuedRevision: number | null
+    verifying: boolean
+    history: Inspection[]
+  }
   history: Inspection[]
 }
 
@@ -106,6 +119,9 @@ export interface InspectionRules {
   retryMinutes: number
   failureThreshold: number
   cooldownMinutes: number
+  refreshLimit: number
+  maxBackoffMinutes: number
+  concurrency: number
 }
 
 export function getInspectionRules(options: RequestOptions = {}) {
@@ -132,7 +148,7 @@ export function getInspections(options: RequestOptions = {}) {
   })
 }
 
-export function runInspection(accountId: string, action: 'enable' | 'pause' | 'inspect') {
+export function runInspection(accountId: string, action: InspectionAction) {
   return request<boolean>({
     url: '/api/admin/accounts/inspections',
     method: 'POST',

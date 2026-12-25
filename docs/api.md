@@ -1562,9 +1562,37 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 | `GET` | `/api/admin/accounts/connection-test` | `accountId`、`modelId` | 通过 SSE 返回实时连接测试事件，不作为业务 Responses 用量记录 |
 | `POST` | `/api/admin/accounts/oauth/start` | `{ provider, name, accountId?, outboundProxyId? }` | 为支持登录的 Provider 创建 flow；`accountId` 表示重新授权 |
 | `POST` | `/api/admin/accounts/oauth/complete` | `{ provider, flowId, callbackUrl, settings?, requireSameIdentity? }` | 消费 OAuth callback；首次授权可附带账号设置，重新授权保留原设置。管理页默认对 OpenAI 续授权传 `requireSameIdentity: true`，拒绝 Provider 标识的身份替换，省略时兼容原换号行为 |
-| `GET` | `/api/admin/accounts/inspections` | 无 | 管理员读取本实例按账号 ID 索引的巡检开关、复验排期、连续异常次数及最近 30 天内每账号最多 100 次巡检结果 |
-| `POST` | `/api/admin/accounts/inspections` | `{ accountId, action }` | `enable` 启用定时巡检，`pause` 取消排期，`inspect` 立即检查。账号停用时跳过定时巡检，手动检查和授权后复验不恢复调度。代理停用时均跳过。跳过不计入连续异常。返回 true 表示操作已完成，巡检结论从 GET 读取 |
-| `GET` / `POST` | `/api/admin/accounts/inspections/rules` | GET 无参数；POST 完整提交 `intervalMinutes`、`retryMinutes`（1–1440）、`failureThreshold`（1–20）、`cooldownMinutes`（1–10080） | 返回当前规则。默认值依次为 30、5、2、30。保存后重新安排已启用的定时巡检 |
+| `GET` | `/api/admin/accounts/inspections` | 无 | 读取本实例按账号 ID 索引的巡检与自动续期状态 |
+| `POST` | `/api/admin/accounts/inspections` | `{ accountId, action }` | 操作见[凭证运营](#凭证运营)，返回 true 后重新读取状态 |
+| `GET` / `POST` | `/api/admin/accounts/inspections/rules` | GET 无参数；POST 完整提交下表规则 | 返回当前规则，保存后重新安排已启用的定时巡检 |
+
+### 凭证运营
+
+单实例运行目录持久化 OpenAI OAuth 账号的巡检和续期状态。首次完成 OAuth 授权后自动加入巡检，已有账号可手动添加。自动续期默认关闭，使用原账号的 OAuth 刷新令牌和出站配置，不需要提供登录密码。授权失效且不能刷新时由管理员重新授权。
+
+| `action` | 行为 |
+| --- | --- |
+| `enable` / `pause` | 添加或恢复定时巡检 / 暂停定时巡检并取消尚未执行的续期 |
+| `inspect` | 立即检查，不改变账号调度。停用账号跳过定时巡检，允许手动检查和授权后复验。代理停用时均跳过 |
+| `enable_recovery` / `pause_recovery` | 独立开启或暂停异常后的自动续期。启用要求账号有刷新令牌 |
+| `resume_budget` | 恢复已耗尽的续期预算，不启用开关、不立即续期，保留原冷却且至少等待一次基础冷却 |
+| `remove` | 移除本地巡检状态、排期与历史，保留账号及其凭据和调度配置 |
+
+| 规则字段 | 取值 | 默认 |
+| --- | --- | --- |
+| `intervalMinutes` | 正常巡检间隔，1–1440 分钟 | 30 |
+| `retryMinutes` | 异常复查间隔，1–1440 分钟 | 5 |
+| `failureThreshold` | 连续失败阈值，1–20 次 | 2 |
+| `cooldownMinutes` | 连续异常复查间隔与续期基础冷却，1–10080 分钟 | 30 |
+| `maxBackoffMinutes` | 续期冷却上限，不低于基础冷却，最多 10080 分钟 | 60 |
+| `refreshLimit` | 续期失败预算，1–20 次 | 3 |
+| `concurrency` | 每轮后台并发数，1–16 | 3 |
+
+每分钟扫描到期账号，单次巡检最多 30 秒。巡检独立读取模型目录，不使用或覆盖共享目录缓存。跳过不计为失败。仅连续 401 或凭据过期达到阈值时，已启用巡检和自动续期的可用账号才会排队。403、限流、网络错误和空目录不会触发续期。执行前再检查账号状态、代理与凭据版本，旧任务不能覆盖新授权。
+
+`recovery` 返回开关 `enabled`、连续鉴权失败 `authFailures`、续期失败 `failures`、预算暂停 `exhausted`、冷却截止 `cooldownUntil`、排队凭据版本 `queuedRevision` 和待复验 `verifying`。续期失败后冷却逐次翻倍，不超过上限；耗尽预算只暂停自动续期。续期成功后需要新鲜巡检通过才清零。运行中断、结果未知时不自动重放。
+
+`history` 和 `recovery.history` 分别返回巡检与自动续期记录，各保留最近 30 天最多 100 条，包含时间、来源、结果、模型数和耗时 `elapsedMs`，不包含上游正文或凭据。
 
 ### 每日排班
 

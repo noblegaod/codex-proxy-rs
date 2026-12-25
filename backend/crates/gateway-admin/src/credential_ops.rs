@@ -2,8 +2,8 @@
 
 use crate::{
     AccountsService,
-    model::{AdminError, AdminErrorKind, accounts::AccountRecord},
-    ports::store::AccountStore,
+    model::{AdminError, AdminErrorKind, MutationActor, MutationContext, accounts::AccountRecord},
+    ports::{provider::CredentialProbe, store::AccountStore},
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use futures::StreamExt as _;
@@ -30,6 +30,8 @@ pub struct Inspection {
     pub source: String,
     pub result: String,
     pub models: usize,
+    #[serde(default)]
+    pub elapsed_ms: u64,
 }
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
@@ -40,6 +42,21 @@ pub struct InspectionState {
     pub pending: Option<String>,
     pub failures: u32,
     pub history: VecDeque<Inspection>,
+    #[serde(default)]
+    pub recovery: RecoveryState,
+}
+
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryState {
+    pub enabled: bool,
+    pub auth_failures: u32,
+    pub failures: u32,
+    pub exhausted: bool,
+    pub cooldown_until: Option<DateTime<Utc>>,
+    pub queued_revision: Option<u64>,
+    pub verifying: bool,
+    pub history: VecDeque<Inspection>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -49,6 +66,22 @@ pub struct InspectionRules {
     pub retry_minutes: u32,
     pub failure_threshold: u32,
     pub cooldown_minutes: u32,
+    #[serde(default = "default_refresh_limit")]
+    pub refresh_limit: u32,
+    #[serde(default = "default_backoff")]
+    pub max_backoff_minutes: u32,
+    #[serde(default = "default_concurrency")]
+    pub concurrency: usize,
+}
+
+fn default_refresh_limit() -> u32 {
+    3
+}
+fn default_backoff() -> u32 {
+    60
+}
+fn default_concurrency() -> usize {
+    3
 }
 
 impl Default for InspectionRules {
@@ -58,6 +91,56 @@ impl Default for InspectionRules {
             retry_minutes: 5,
             failure_threshold: 2,
             cooldown_minutes: 30,
+            refresh_limit: default_refresh_limit(),
+            max_backoff_minutes: default_backoff(),
+            concurrency: default_concurrency(),
+        }
+    }
+}
+
+impl RecoveryState {
+    fn failed(&mut self, rules: InspectionRules, now: DateTime<Utc>) {
+        self.failures = self.failures.saturating_add(1);
+        self.exhausted |= self.failures >= rules.refresh_limit;
+        let minutes = rules
+            .cooldown_minutes
+            .saturating_mul(1 << (self.failures - 1).min(20))
+            .min(rules.max_backoff_minutes.max(rules.cooldown_minutes));
+        self.cooldown_until = Some(now + TimeDelta::minutes(i64::from(minutes)));
+        self.verifying = false;
+    }
+
+    fn observe(
+        &mut self,
+        account: &AccountRecord,
+        result: &str,
+        rules: InspectionRules,
+        now: DateTime<Utc>,
+    ) {
+        self.queued_revision = None;
+        if result == "ok" && self.verifying {
+            self.verifying = false;
+            self.failures = 0;
+            self.exhausted = false;
+            self.cooldown_until = None;
+        }
+        if !matches!(result, "unauthorized" | "expired") {
+            self.auth_failures = 0;
+            return;
+        }
+        self.auth_failures = self.auth_failures.saturating_add(1);
+        if self.verifying {
+            self.failed(rules, now);
+            return;
+        }
+        if self.enabled
+            && account.enabled
+            && account.has_refresh_token
+            && !self.exhausted
+            && self.auth_failures >= rules.failure_threshold
+            && self.cooldown_until.is_none_or(|until| until <= now)
+        {
+            self.queued_revision = Some(account.credential_revision.get());
         }
     }
 }
@@ -163,7 +246,7 @@ impl CredentialOps {
             accounts,
             store,
             registry: Mutex::default(),
-            slots: Semaphore::new(3),
+            slots: Semaphore::new(16),
             locks: Mutex::default(),
         }
     }
@@ -177,7 +260,7 @@ impl CredentialOps {
             }
             Err(_) => return Err(storage_error()),
         };
-        let (rules, entries) = match saved {
+        let (mut rules, mut entries) = match saved {
             SavedInspections::Configured { rules, entries } => (rules, entries),
             SavedInspections::Legacy(mut entries) => {
                 // 旧版把停用跳过计为失败，仅保留最近一次跳过之后的连续异常
@@ -189,6 +272,17 @@ impl CredentialOps {
                 (InspectionRules::default(), entries)
             }
         };
+        rules.max_backoff_minutes = rules.max_backoff_minutes.max(rules.cooldown_minutes);
+        // 进程退出时可能已发送刷新请求，不能把未知结果当成可直接重放的任务
+        for state in entries.values_mut() {
+            if let Some(event) = state.recovery.history.front_mut()
+                && event.result == "running"
+            {
+                event.result = "interrupted".into();
+                state.recovery.exhausted = true;
+                state.next_at = state.enabled.then(Utc::now);
+            }
+        }
         *self.registry.lock().await = Registry {
             rules,
             file: Some(file),
@@ -206,16 +300,23 @@ impl CredentialOps {
             || !(1..=1440).contains(&rules.retry_minutes)
             || !(1..=20).contains(&rules.failure_threshold)
             || !(1..=10080).contains(&rules.cooldown_minutes)
+            || !(1..=20).contains(&rules.refresh_limit)
+            || !(1..=16).contains(&rules.concurrency)
+            || !(rules.cooldown_minutes..=10080).contains(&rules.max_backoff_minutes)
         {
             return Err(AdminError::invalid(
-                "巡检间隔、复查间隔、异常阈值或冷却时间超出范围",
+                "请核对巡检规则范围，冷却上限不能小于基础冷却时间",
             ));
         }
         let mut registry = self.registry.lock().await;
         let mut entries = registry.entries.clone();
         let now = Utc::now();
-        for state in entries.values_mut().filter(|s| s.enabled) {
-            state.next_at = Some(now);
+        for state in entries.values_mut() {
+            state.recovery.queued_revision = None;
+            state.recovery.exhausted |= state.recovery.failures >= rules.refresh_limit;
+            if state.enabled {
+                state.next_at = Some(now);
+            }
         }
         registry.save(entries, rules).await
     }
@@ -223,6 +324,9 @@ impl CredentialOps {
     pub async fn states(&self) -> Entries {
         let mut entries = self.registry.lock().await.entries.clone();
         for item in entries.values_mut() {
+            item.recovery
+                .history
+                .retain(|e| e.at > Utc::now() - TimeDelta::days(30));
             item.history
                 .retain(|e| e.at > Utc::now() - TimeDelta::days(30));
         }
@@ -261,9 +365,59 @@ impl CredentialOps {
             .get(id.as_str())
             .cloned()
             .unwrap_or_default();
+        state.recovery.queued_revision = None;
         state.enabled = enabled;
         state.next_at = enabled.then(Utc::now);
         state.pending = None;
+        registry.update(id.as_str(), Some(state)).await
+    }
+
+    pub async fn remove(&self, id: &ProviderAccountId) -> Result<(), AdminError> {
+        let _guard = self.lock(id).await?;
+        self.registry.lock().await.update(id.as_str(), None).await
+    }
+
+    pub async fn configure_recovery(
+        &self,
+        id: &ProviderAccountId,
+        enabled: bool,
+    ) -> Result<(), AdminError> {
+        let _guard = self.lock(id).await?;
+        let account = self.account(id).await?;
+        if enabled && !account.has_refresh_token {
+            return Err(AdminError::invalid("没有可用的刷新令牌，请先重新授权"));
+        }
+        let mut registry = self.registry.lock().await;
+        let mut state = registry
+            .entries
+            .get(id.as_str())
+            .cloned()
+            .ok_or_else(|| AdminError::not_found("请先添加巡检账号"))?;
+        state.recovery.enabled = enabled;
+        if !enabled {
+            state.recovery.queued_revision = None;
+        }
+        registry.update(id.as_str(), Some(state)).await
+    }
+
+    pub async fn resume_budget(&self, id: &ProviderAccountId) -> Result<(), AdminError> {
+        let _guard = self.lock(id).await?;
+        let mut registry = self.registry.lock().await;
+        let mut state = registry
+            .entries
+            .get(id.as_str())
+            .cloned()
+            .ok_or_else(|| AdminError::not_found("未纳管此账号"))?;
+        let recovery = &mut state.recovery;
+        if !recovery.exhausted || recovery.queued_revision.is_some() || recovery.verifying {
+            return Err(AdminError::conflict("续期状态已变化，请刷新后再操作"));
+        }
+        recovery.exhausted = false;
+        recovery.failures = 0;
+        recovery.auth_failures = 0;
+        recovery.cooldown_until = recovery.cooldown_until.max(Some(
+            Utc::now() + TimeDelta::minutes(i64::from(registry.rules.cooldown_minutes)),
+        ));
         registry.update(id.as_str(), Some(state)).await
     }
 
@@ -275,6 +429,15 @@ impl CredentialOps {
             .get(id.as_str())
             .cloned()
             .unwrap_or_default();
+        if !registry.entries.contains_key(id.as_str()) {
+            if source != "authorized" {
+                return;
+            }
+            state.enabled = true;
+        }
+        state.recovery.queued_revision = None;
+        state.recovery.verifying = true;
+        state.recovery.auth_failures = 0;
         state.pending = Some(source.to_owned());
         state.next_at = Some(Utc::now());
         if registry.update(id.as_str(), Some(state)).await.is_err() {
@@ -306,6 +469,30 @@ impl CredentialOps {
             }
             other => other?,
         };
+        // 持有账号锁时仍标为运行表示上轮被取消，先复验，禁止直接重放
+        if let Some(last) = state.recovery.history.front_mut()
+            && last.result == "running"
+        {
+            last.result = "interrupted".into();
+            state.recovery.exhausted = true;
+        }
+        if !manual
+            && let Some(revision) = state.recovery.queued_revision
+            && state.enabled
+            && state.recovery.enabled
+            && !state.recovery.exhausted
+            && account.enabled
+            && account.outbound_proxy_enabled
+            && account.has_refresh_token
+            && !matches!(
+                account.credential_state,
+                CredentialState::Banned | CredentialState::Invalid
+            )
+            && account.credential_revision.get() == revision
+        {
+            return self.refresh_queued(id, state, revision).await;
+        }
+        let started = tokio::time::Instant::now();
         let source = state
             .pending
             .clone()
@@ -320,13 +507,16 @@ impl CredentialOps {
         ) {
             (account.credential_state.as_str(), 0)
         } else {
-            match tokio::time::timeout(Duration::from_secs(30), self.accounts.models(id, true))
+            match tokio::time::timeout(Duration::from_secs(30), self.accounts.probe_credential(id))
                 .await
             {
                 Err(_) => ("timeout", 0),
                 Ok(Err(e)) => (e.kind().as_str(), 0),
-                Ok(Ok(data)) if data.models.is_empty() => ("empty", 0),
-                Ok(Ok(data)) => ("ok", data.models.len()),
+                Ok(Ok(CredentialProbe::Models(0))) => ("empty", 0),
+                Ok(Ok(CredentialProbe::Models(count))) => ("ok", count),
+                Ok(Ok(CredentialProbe::Unauthorized)) => ("unauthorized", 0),
+                Ok(Ok(CredentialProbe::Forbidden)) => ("forbidden", 0),
+                Ok(Ok(CredentialProbe::RateLimited)) => ("rate_limited", 0),
             }
         };
         let mut registry = self.registry.lock().await;
@@ -336,15 +526,104 @@ impl CredentialOps {
         if self.account(id).await?.credential_revision != account.credential_revision {
             return Err(AdminError::conflict("凭据已更新，请重新巡检"));
         }
+        let now = Utc::now();
+        state
+            .recovery
+            .observe(&account, result, registry.rules, now);
         state.record(
             Inspection {
-                at: Utc::now(),
+                at: now,
+                elapsed_ms: started.elapsed().as_millis() as u64,
                 source,
                 result: result.to_owned(),
                 models,
             },
             registry.rules,
         );
+        if state.enabled && state.recovery.queued_revision.is_some() {
+            state.next_at = Some(now);
+        } else {
+            state.recovery.queued_revision = None;
+        }
+        registry.update(key, Some(state)).await
+    }
+
+    async fn refresh_queued(
+        &self,
+        id: &ProviderAccountId,
+        mut state: InspectionState,
+        revision: u64,
+    ) -> Result<(), AdminError> {
+        let key = id.as_str();
+        let started = tokio::time::Instant::now();
+        let at = Utc::now();
+        {
+            let mut registry = self.registry.lock().await;
+            if registry
+                .entries
+                .get(key)
+                .and_then(|s| s.recovery.queued_revision)
+                != Some(revision)
+            {
+                return Ok(());
+            }
+            state.recovery.queued_revision = None;
+            state.recovery.history.push_front(Inspection {
+                at,
+                source: "auto_refresh".into(),
+                result: "running".into(),
+                elapsed_ms: 0,
+                models: 0,
+            });
+            state.recovery.history.truncate(100);
+            state
+                .recovery
+                .history
+                .retain(|event| event.at > at - TimeDelta::days(30));
+            state.next_at = Some(at + TimeDelta::minutes(2));
+            registry.update(key, Some(state)).await?;
+        }
+        let context = MutationContext {
+            actor: MutationActor::System,
+            request_id: format!("inspection_{}", uuid::Uuid::now_v7().simple()),
+        };
+        let outcome = self
+            .accounts
+            .refresh_inspected(&context, id.clone(), revision)
+            .await;
+        let mut registry = self.registry.lock().await;
+        let mut state = registry
+            .entries
+            .get(key)
+            .cloned()
+            .ok_or_else(storage_error)?;
+        let now = Utc::now();
+        let result = if state.pending.is_some() {
+            "superseded"
+        } else {
+            state.next_at = Some(now + TimeDelta::minutes(i64::from(registry.rules.retry_minutes)));
+            match outcome {
+                Ok(_) => {
+                    state.recovery.verifying = true;
+                    state.recovery.auth_failures = 0;
+                    state.pending = Some("refreshed".into());
+                    state.next_at = Some(now);
+                    "refreshed"
+                }
+                Err(e) if e.kind() == AdminErrorKind::Conflict => "conflict",
+                Err(e) => {
+                    state.recovery.failed(registry.rules, now);
+                    e.kind().as_str()
+                }
+            }
+        };
+        let event = state
+            .recovery
+            .history
+            .front_mut()
+            .ok_or_else(storage_error)?;
+        event.result = result.into();
+        event.elapsed_ms = started.elapsed().as_millis() as u64;
         registry.update(key, Some(state)).await
     }
 
@@ -383,6 +662,7 @@ impl ScheduledTask for InspectionWorker {
     ) -> futures::future::BoxFuture<'_, Result<(), WorkerTaskError>> {
         Box::pin(async move {
             let now = Utc::now();
+            let concurrency = self.0.rules().await.concurrency;
             let mut due: Vec<_> = self
                 .0
                 .registry
@@ -393,13 +673,16 @@ impl ScheduledTask for InspectionWorker {
                 .filter_map(|(id, s)| Some((s.next_at.filter(|t| *t <= now)?, id.clone())))
                 .collect();
             due.sort();
-            let work = futures::stream::iter(due).for_each_concurrent(3, |(_, key)| async move {
-                if let Ok(id) = ProviderAccountId::new(key)
-                    && let Err(e) = self.0.inspect(&id, false).await
-                {
-                    tracing::warn!(account_id=%id,kind=e.kind().as_str(),"凭证巡检未完成");
-                }
-            });
+            let work = futures::stream::iter(due).for_each_concurrent(
+                concurrency,
+                |(_, key)| async move {
+                    if let Ok(id) = ProviderAccountId::new(key)
+                        && let Err(e) = self.0.inspect(&id, false).await
+                    {
+                        tracing::warn!(account_id=%id,kind=e.kind().as_str(),"凭证巡检未完成");
+                    }
+                },
+            );
             let _ = ctx
                 .cancellation()
                 .run_until_cancelled(tokio::time::timeout(Duration::from_secs(90), work))

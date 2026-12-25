@@ -1490,6 +1490,57 @@ async fn oauth_and_api_key_files_round_trip_credentials_without_importing_cookie
 }
 
 #[tokio::test]
+async fn inspection_uses_fresh_models_and_classifies_rejections_without_cached_success() {
+    use gateway_admin::ports::provider::CredentialProbe;
+    let store = Arc::new(MemoryAccountStore::default());
+    store
+        .seed_oauth_credential(ImportCodexOAuthCredential {
+            account_id: "acct_inspection".to_owned(),
+            name: "inspection".to_owned(),
+            secret: secret("inspection-test"),
+            verified_account: profile("chatgpt-inspection"),
+            next_refresh_at: None,
+            enabled: true,
+        })
+        .await;
+    let account = store.account("acct_inspection").unwrap();
+    let server = MockServer::start().await;
+    let mut config = valid_config();
+    config.config.api.base_url = server.uri();
+    let cache = Arc::new(TestCatalogCache::default());
+    cache.seed(
+        provider_openai::credential::CodexCatalogScope::for_account(&account)
+            .cache_scope()
+            .unwrap()
+            .as_str(),
+        ["gpt-5.4"],
+    );
+    let bundle = provider_openai::initialize(
+        config.config,
+        provider_ports_with_catalog(store, Arc::new(TestOAuthPending::default()), cache),
+        Arc::new(gateway_core::account::UpstreamInfoReader::default()),
+    )
+    .await
+    .unwrap();
+    for (status, expected) in [
+        (401, CredentialProbe::Unauthorized),
+        (403, CredentialProbe::Forbidden),
+        (429, CredentialProbe::RateLimited),
+    ] {
+        let _mock = Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex("/codex/models$"))
+            .respond_with(ResponseTemplate::new(status))
+            .expect(1)
+            .mount_as_scoped(&server)
+            .await;
+        assert_eq!(
+            bundle.admin.probe_credential(account.id()).await.unwrap(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
 async fn openai_admin_quota_refresh_updates_the_account_plan() {
     let store = Arc::new(MemoryAccountStore::default());
     let mut verified_account = profile("chatgpt-upgraded-plan");

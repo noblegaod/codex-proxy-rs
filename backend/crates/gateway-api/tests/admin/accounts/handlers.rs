@@ -31,6 +31,53 @@ fn quota_account(
 }
 
 #[tokio::test]
+async fn inspection_membership_switches_and_removal_do_not_delete_or_enable_the_account() {
+    use serde_json::{Value, json};
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    *fixture.account.lock().unwrap() = Some(quota_account(false, "oauth"));
+    let app = admin::router::<AdminTestState>().with_state(fixture.state());
+    let call = async |action: &str| {
+        let builder = Request::builder()
+            .uri("/api/admin/accounts/inspections")
+            .header("x-request-id", "inspection_test")
+            .header(header::COOKIE, "cpr_session=valid-session");
+        let request = if action.is_empty() {
+            builder.body(Body::empty())
+        } else {
+            builder
+                .method("POST")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"accountId":"acct_cooldown","action":action}).to_string(),
+                ))
+        };
+        let response = app.clone().oneshot(request.unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{action}");
+        let body = to_bytes(response.into_body(), 8192).await.unwrap();
+        serde_json::from_slice::<Value>(&body).unwrap()["data"].clone()
+    };
+    call("enable").await;
+    call("enable_recovery").await;
+    call("pause").await;
+    let state = call("").await;
+    assert_eq!(state["acct_cooldown"]["enabled"], false);
+    assert_eq!(state["acct_cooldown"]["recovery"]["enabled"], true);
+    call("remove").await;
+    assert_eq!(call("").await, json!({}));
+    assert!(
+        !fixture
+            .account
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .account
+            .enabled
+    );
+}
+
+#[tokio::test]
 async fn quota_operations_match_account_list_capabilities() {
     use gateway_admin::model::provider_credentials::ProviderQuota;
     use gateway_core::routing::ProviderKind;

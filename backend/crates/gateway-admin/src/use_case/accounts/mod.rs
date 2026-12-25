@@ -76,6 +76,18 @@ pub trait AccountsService: Send + Sync {
         account_ids: Vec<ProviderAccountId>,
     ) -> Result<AccountExportBundle, AdminError>;
 
+    async fn probe_credential(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<crate::ports::provider::CredentialProbe, AdminError>;
+
+    async fn refresh_inspected(
+        &self,
+        context: &MutationContext,
+        account_id: ProviderAccountId,
+        revision: u64,
+    ) -> Result<AccountRefreshResult, AdminError>;
+
     async fn refresh(
         &self,
         context: &MutationContext,
@@ -344,6 +356,49 @@ impl DefaultAccountsService {
             .await
             .map_err(|error| map_store_error(error, "provider account"))?
             .ok_or_else(|| AdminError::not_found("服务商账号不存在"))
+    }
+
+    async fn refresh_current(
+        &self,
+        context: &MutationContext,
+        account_id: ProviderAccountId,
+        inspected_revision: Option<u64>,
+    ) -> Result<AccountRefreshResult, AdminError> {
+        let (stored, provider) = self.provider_for_account(&account_id).await?;
+        let account = stored.account;
+        if let Some(revision) = inspected_revision
+            && (account.credential_revision.get() != revision
+                || !account.enabled
+                || !account.outbound_proxy_enabled
+                || !account.has_refresh_token
+                || matches!(
+                    account.credential_state,
+                    gateway_core::account::CredentialState::Banned
+                        | gateway_core::account::CredentialState::Invalid
+                ))
+        {
+            return Err(AdminError::conflict("账号或授权状态已经变化，请重新巡检"));
+        }
+        let prepared = provider
+            .prepare_refresh(PrepareCredentialRefresh {
+                account: account.clone(),
+            })
+            .await
+            .map_err(|error| map_provider_error(error, "provider credential refresh"))?;
+        validate_prepared_rotation(&account, &prepared, "provider credential refresh")?;
+        let result = commit_credential_refresh(
+            self.accounts.as_ref(),
+            prepared,
+            context,
+            "provider credential refresh",
+        )
+        .await?;
+        self.publish_and_reload_account(
+            provider.as_ref(),
+            &result.account_id,
+            result.config_revision,
+        )
+        .await
     }
 
     async fn provider_for_account(
@@ -799,33 +854,33 @@ impl AccountsService for DefaultAccountsService {
         })
     }
 
+    async fn probe_credential(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<crate::ports::provider::CredentialProbe, AdminError> {
+        let (_, provider) = self.provider_for_account(account_id).await?;
+        provider
+            .probe_credential(account_id)
+            .await
+            .map_err(|e| map_provider_error(e, "credential inspection"))
+    }
+
+    async fn refresh_inspected(
+        &self,
+        context: &MutationContext,
+        account_id: ProviderAccountId,
+        revision: u64,
+    ) -> Result<AccountRefreshResult, AdminError> {
+        self.refresh_current(context, account_id, Some(revision))
+            .await
+    }
+
     async fn refresh(
         &self,
         context: &MutationContext,
         account_id: ProviderAccountId,
     ) -> Result<AccountRefreshResult, AdminError> {
-        let (stored, provider) = self.provider_for_account(&account_id).await?;
-        let account = stored.account;
-        let prepared = provider
-            .prepare_refresh(PrepareCredentialRefresh {
-                account: account.clone(),
-            })
-            .await
-            .map_err(|error| map_provider_error(error, "provider credential refresh"))?;
-        validate_prepared_rotation(&account, &prepared, "provider credential refresh")?;
-        let result = commit_credential_refresh(
-            self.accounts.as_ref(),
-            prepared,
-            context,
-            "provider credential refresh",
-        )
-        .await?;
-        self.publish_and_reload_account(
-            provider.as_ref(),
-            &result.account_id,
-            result.config_revision,
-        )
-        .await
+        self.refresh_current(context, account_id, None).await
     }
 
     async fn recover(
