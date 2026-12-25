@@ -42,16 +42,45 @@ pub struct InspectionState {
     pub history: VecDeque<Inspection>,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InspectionRules {
+    pub interval_minutes: u32,
+    pub retry_minutes: u32,
+    pub failure_threshold: u32,
+    pub cooldown_minutes: u32,
+}
+
+impl Default for InspectionRules {
+    fn default() -> Self {
+        Self {
+            interval_minutes: 30,
+            retry_minutes: 5,
+            failure_threshold: 2,
+            cooldown_minutes: 30,
+        }
+    }
+}
+
 impl InspectionState {
-    fn record(&mut self, event: Inspection) {
-        let good = event.result == "ok";
-        self.failures = if good {
-            0
-        } else {
-            self.failures.saturating_add(1)
+    fn record(&mut self, event: Inspection, rules: InspectionRules) {
+        let minutes = match event.result.as_str() {
+            "ok" | "account_disabled" | "proxy_disabled" => {
+                self.failures = 0;
+                rules.interval_minutes
+            }
+            _ => {
+                self.failures = self.failures.saturating_add(1);
+                if self.failures >= rules.failure_threshold {
+                    rules.cooldown_minutes
+                } else {
+                    rules.retry_minutes
+                }
+            }
         };
-        let minutes = if good || self.failures >= 2 { 30 } else { 5 };
-        self.next_at = self.enabled.then(|| event.at + TimeDelta::minutes(minutes));
+        self.next_at = self
+            .enabled
+            .then(|| event.at + TimeDelta::minutes(i64::from(minutes)));
         self.pending = None;
         self.history.push_front(event);
         self.history.truncate(100);
@@ -66,6 +95,17 @@ type Entries = BTreeMap<String, InspectionState>;
 struct Registry {
     file: Option<PathBuf>,
     entries: Entries,
+    rules: InspectionRules,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedInspections {
+    Configured {
+        rules: InspectionRules,
+        entries: Entries,
+    },
+    Legacy(Entries),
 }
 
 impl Registry {
@@ -76,8 +116,21 @@ impl Registry {
         } else {
             next.remove(id);
         }
+        self.save(next, self.rules).await
+    }
+
+    async fn save(&mut self, entries: Entries, rules: InspectionRules) -> Result<(), AdminError> {
         if let Some(file) = &self.file {
-            let bytes = serde_json::to_vec(&next).map_err(|_| storage_error())?;
+            #[derive(Serialize)]
+            struct Snapshot<'a> {
+                rules: InspectionRules,
+                entries: &'a Entries,
+            }
+            let bytes = serde_json::to_vec(&Snapshot {
+                rules,
+                entries: &entries,
+            })
+            .map_err(|_| storage_error())?;
             let temp = file.with_extension("tmp");
             tokio::fs::write(&temp, bytes)
                 .await
@@ -86,7 +139,8 @@ impl Registry {
                 .await
                 .map_err(|_| storage_error())?;
         }
-        self.entries = next;
+        self.entries = entries;
+        self.rules = rules;
         Ok(())
     }
 }
@@ -109,23 +163,61 @@ impl CredentialOps {
             accounts,
             store,
             registry: Mutex::default(),
-            slots: Semaphore::new(2),
+            slots: Semaphore::new(3),
             locks: Mutex::default(),
         }
     }
 
     pub async fn restore(&self, dir: &Path) -> Result<(), AdminError> {
         let file = dir.join("credential-inspections.json");
-        let entries = match tokio::fs::read(&file).await {
+        let saved = match tokio::fs::read(&file).await {
             Ok(data) => serde_json::from_slice(&data).map_err(|_| storage_error())?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Entries::new(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                SavedInspections::Legacy(Entries::new())
+            }
             Err(_) => return Err(storage_error()),
         };
+        let (rules, entries) = match saved {
+            SavedInspections::Configured { rules, entries } => (rules, entries),
+            SavedInspections::Legacy(mut entries) => {
+                // 旧版把停用跳过计为失败，仅保留最近一次跳过之后的连续异常
+                for state in entries.values_mut() {
+                    if let Some(index) = state.history.iter().position(|e| e.result == "disabled") {
+                        state.failures = state.failures.min(index as u32);
+                    }
+                }
+                (InspectionRules::default(), entries)
+            }
+        };
         *self.registry.lock().await = Registry {
+            rules,
             file: Some(file),
             entries,
         };
         Ok(())
+    }
+
+    pub async fn rules(&self) -> InspectionRules {
+        self.registry.lock().await.rules
+    }
+
+    pub async fn set_rules(&self, rules: InspectionRules) -> Result<(), AdminError> {
+        if !(1..=1440).contains(&rules.interval_minutes)
+            || !(1..=1440).contains(&rules.retry_minutes)
+            || !(1..=20).contains(&rules.failure_threshold)
+            || !(1..=10080).contains(&rules.cooldown_minutes)
+        {
+            return Err(AdminError::invalid(
+                "巡检间隔、复查间隔、异常阈值或冷却时间超出范围",
+            ));
+        }
+        let mut registry = self.registry.lock().await;
+        let mut entries = registry.entries.clone();
+        let now = Utc::now();
+        for state in entries.values_mut().filter(|s| s.enabled) {
+            state.next_at = Some(now);
+        }
+        registry.save(entries, rules).await
     }
 
     pub async fn states(&self) -> Entries {
@@ -218,15 +310,17 @@ impl CredentialOps {
             .pending
             .clone()
             .unwrap_or_else(|| if manual { "manual" } else { "scheduled" }.to_owned());
-        let (result, models) = if !account.enabled || !account.outbound_proxy_enabled {
-            ("disabled", 0)
+        let (result, models) = if !account.outbound_proxy_enabled {
+            ("proxy_disabled", 0)
+        } else if !account.enabled && !manual && state.pending.is_none() {
+            ("account_disabled", 0)
         } else if matches!(
             account.credential_state,
             CredentialState::Banned | CredentialState::Invalid | CredentialState::Expired
         ) {
             (account.credential_state.as_str(), 0)
         } else {
-            match tokio::time::timeout(Duration::from_secs(15), self.accounts.models(id, true))
+            match tokio::time::timeout(Duration::from_secs(30), self.accounts.models(id, true))
                 .await
             {
                 Err(_) => ("timeout", 0),
@@ -242,12 +336,15 @@ impl CredentialOps {
         if self.account(id).await?.credential_revision != account.credential_revision {
             return Err(AdminError::conflict("凭据已更新，请重新巡检"));
         }
-        state.record(Inspection {
-            at: Utc::now(),
-            source,
-            result: result.to_owned(),
-            models,
-        });
+        state.record(
+            Inspection {
+                at: Utc::now(),
+                source,
+                result: result.to_owned(),
+                models,
+            },
+            registry.rules,
+        );
         registry.update(key, Some(state)).await
     }
 
@@ -296,17 +393,17 @@ impl ScheduledTask for InspectionWorker {
                 .filter_map(|(id, s)| Some((s.next_at.filter(|t| *t <= now)?, id.clone())))
                 .collect();
             due.sort();
-            let work = futures::stream::iter(due.into_iter().take(8)).for_each_concurrent(
-                2,
-                |(_, key)| async move {
-                    if let Ok(id) = ProviderAccountId::new(key)
-                        && let Err(e) = self.0.inspect(&id, false).await
-                    {
-                        tracing::warn!(account_id=%id,kind=e.kind().as_str(),"凭证巡检未完成");
-                    }
-                },
-            );
-            ctx.cancellation().run_until_cancelled(work).await;
+            let work = futures::stream::iter(due).for_each_concurrent(3, |(_, key)| async move {
+                if let Ok(id) = ProviderAccountId::new(key)
+                    && let Err(e) = self.0.inspect(&id, false).await
+                {
+                    tracing::warn!(account_id=%id,kind=e.kind().as_str(),"凭证巡检未完成");
+                }
+            });
+            let _ = ctx
+                .cancellation()
+                .run_until_cancelled(tokio::time::timeout(Duration::from_secs(90), work))
+                .await;
             Ok(())
         })
     }

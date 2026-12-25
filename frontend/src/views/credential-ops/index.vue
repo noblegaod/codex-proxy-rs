@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import type { Account, Inspection, InspectionState } from '@/api'
-import { ZButton, ZCard, ZCheckbox, ZDialog, ZInput, ZPageHeader, ZSwitch } from '@codex-proxy/ui'
+import type { Account, Inspection, InspectionRules, InspectionState } from '@/api'
+import { ZButton, ZCard, ZCheckbox, ZDialog, ZFormItem, ZInput, ZInputNumber, ZPageHeader, ZSwitch } from '@codex-proxy/ui'
 import { Plus, RefreshCw } from '@lucide/vue'
-import { computed, onMounted, onScopeDispose, shallowRef, useTemplateRef } from 'vue'
+import { computed, onMounted, onScopeDispose, ref, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
-import { getAccounts, getInspections, refreshAccount, runInspection } from '@/api'
+import { getAccounts, getInspectionRules, getInspections, refreshAccount, runInspection, saveInspectionRules } from '@/api'
 import { useAccountGroupCatalog } from '@/composables/useAccountGroupCatalog'
 import { notification } from '@/plugins/notification'
 import AccountCreateModal from '../accounts/components/account-create-modal/index.vue'
@@ -24,6 +24,30 @@ const search = shallowRef('')
 const busy = shallowRef('')
 const loading = shallowRef(false)
 const failed = shallowRef(false)
+const rules = shallowRef<InspectionRules>()
+const draft = ref<InspectionRules>()
+const ruleFields = computed(() => [
+  {
+    key: 'intervalMinutes',
+    label: t('navigation.ops.intervalMinutes'),
+    max: 1440,
+  },
+  {
+    key: 'retryMinutes',
+    label: t('navigation.ops.retryMinutes'),
+    max: 1440,
+  },
+  {
+    key: 'failureThreshold',
+    label: t('navigation.ops.failureThreshold'),
+    max: 20,
+  },
+  {
+    key: 'cooldownMinutes',
+    label: t('navigation.ops.cooldownMinutes'),
+    max: 10080,
+  },
+] as const)
 const historyId = shallowRef('')
 const controller = new AbortController()
 let generation = 0
@@ -32,7 +56,8 @@ const attentionOnly = shallowRef(false)
 const loginOnly = shallowRef(useRoute().query.review === 'login')
 const loginCount = computed(() => accounts.value.filter(requiresAuthorization).length)
 function needsAttention(a: Account) {
-  return a.status === 'error' || (a.enabled && (states.value[a.id]?.failures ?? 0) >= 2)
+  return a.status === 'error' || (a.enabled && (a.outboundProxySummary?.enabled === false
+    || (rules.value && (states.value[a.id]?.failures ?? 0) >= rules.value.failureThreshold)))
 }
 const rows = computed(() => accounts.value.filter(a => (!loginOnly.value || requiresAuthorization(a)) && (!attentionOnly.value || needsAttention(a))
   && `${a.name} ${a.email ?? ''}`.toLowerCase().includes(search.value.trim().toLowerCase())))
@@ -76,6 +101,9 @@ function verdict(event?: Inspection) {
     expired: t('accounts.fields.credentialsHaveExpired'),
     invalid: t('accounts.fields.invalidCredentials'),
     disabled: t('navigation.ops.inactive'),
+    account_disabled: t('navigation.ops.accountDisabled'),
+    proxy_disabled: t('navigation.ops.proxyDisabled'),
+    unavailable: t('navigation.ops.unavailable'),
     empty: t('navigation.ops.empty'),
     conflict: t('accounts.actions.staleSelection'),
   }
@@ -87,9 +115,10 @@ async function load(silent = false) {
   loading.value = true
   const options = { signal: controller.signal, silent }
   try {
-    const [first, snapshot] = await Promise.all([
+    const [first, snapshot, currentRules] = await Promise.all([
       getAccounts({ page: 1, pageSize: 100, provider: 'openai' }, options),
       getInspections(options),
+      getInspectionRules(options),
     ])
     const items = [...first.items]
     for (let page = 2; page <= first.page.totalPages; page++) {
@@ -101,6 +130,7 @@ async function load(silent = false) {
       return
     allAccounts.value = items.filter(a => a.provider === 'openai')
     states.value = snapshot
+    rules.value = currentRules
     failed.value = false
   }
   catch {
@@ -110,6 +140,23 @@ async function load(silent = false) {
   finally {
     if (current === generation)
       loading.value = false
+  }
+}
+
+async function saveRules() {
+  if (busy.value || !draft.value)
+    return
+  busy.value = 'rules'
+  try {
+    rules.value = await saveInspectionRules(draft.value)
+    draft.value = undefined
+    notification.success({
+      message: t('navigation.ops.rulesSaved'),
+    })
+    await load(true)
+  }
+  finally {
+    busy.value = ''
   }
 }
 
@@ -132,9 +179,9 @@ async function perform(a: Account, action: 'enable' | 'pause' | 'inspect' | 'ref
     // 请求层已展示错误，仍须读取操作后的凭据状态
   }
   finally {
-    busy.value = ''
     if (!controller.signal.aborted)
       await load(true)
+    busy.value = ''
   }
 }
 
@@ -168,6 +215,12 @@ onScopeDispose(() => {
             </template>
             {{ t('common.actions.refresh') }}
           </ZButton>
+          <ZButton :disabled="!!busy || failed || !rules" @click="rules && (draft = { ...rules })">
+            {{ t('navigation.ops.rules') }}
+          </ZButton>
+          <a href="https://session.ameng2027.xyz/" target="_blank" rel="noopener noreferrer" class="text-z-sm text-z-primary hover:underline">
+            Session Studio ↗
+          </a>
           <Sub2ApiImport
             :accounts="allAccounts"
             :groups="groups"
@@ -220,6 +273,12 @@ onScopeDispose(() => {
                   :next-refresh-at="a.nextRefreshAt"
                   :next-refresh-at-display="a.nextRefreshAtDisplay"
                 />
+                <div v-if="a.outboundProxySummary?.enabled === false" class="text-z-xs text-z-warning-text">
+                  {{ t('navigation.ops.proxyHint') }}
+                </div>
+                <div v-else-if="!a.enabled" class="text-z-xs text-z-text-secondary">
+                  {{ t('navigation.ops.manualHint') }}
+                </div>
                 <div v-if="requiresAuthorization(a)" class="text-z-xs text-z-error-text">
                   {{ t('navigation.ops.needsLogin') }}
                 </div>
@@ -240,7 +299,7 @@ onScopeDispose(() => {
                 <ZButton size="small" variant="text" @click="historyId = a.id">
                   {{ verdict(states[a.id]?.history[0]) }}
                 </ZButton>
-                <div class="text-z-xs text-z-text-secondary" :class="{ 'text-z-error-text': states[a.id]?.failures >= 2 }">
+                <div class="text-z-xs text-z-text-secondary" :class="{ 'text-z-error-text': rules && states[a.id]?.failures >= rules.failureThreshold }">
                   {{ time(states[a.id]?.history[0]?.at) }}
                   <span v-if="states[a.id]?.failures"> · {{ t('navigation.ops.failures', { count: states[a.id]?.failures }) }}</span>
                 </div>
@@ -270,6 +329,24 @@ onScopeDispose(() => {
       </p>
     </ZCard>
     <AccountCreateModal ref="modal" :groups="groups" :groups-loading="groupsLoading" :reload="load" />
+    <ZDialog v-if="draft" :model-value="true" :title="t('navigation.ops.rules')" :description="t('navigation.ops.rulesHint')" width="34rem" @update:model-value="!busy && (draft = undefined)">
+      <div class="grid gap-4 sm:grid-cols-2">
+        <ZFormItem v-for="field in ruleFields" :key="field.key" :label="field.label">
+          <ZInputNumber
+            v-model="draft[field.key]" :min="1" :max="field.max"
+            :value-on-clear="rules?.[field.key]" step-strictly :disabled="!!busy" :aria-label="field.label"
+          />
+        </ZFormItem>
+      </div>
+      <template #footer>
+        <ZButton :disabled="!!busy" @click="draft = undefined">
+          {{ t('common.actions.cancel') }}
+        </ZButton>
+        <ZButton type="primary" :loading="busy === 'rules'" @click="saveRules">
+          {{ t('common.actions.save') }}
+        </ZButton>
+      </template>
+    </ZDialog>
     <ZDialog v-if="selected" :model-value="true" :title="t('navigation.ops.history')" :description="selected.name" @update:model-value="historyId = ''">
       <div class="max-h-96 overflow-y-auto">
         <div v-for="event in states[historyId]?.history" :key="event.at" class="flex flex-wrap justify-between gap-3 py-2 text-z-sm">

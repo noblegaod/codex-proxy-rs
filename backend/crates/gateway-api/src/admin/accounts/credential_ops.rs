@@ -6,10 +6,15 @@ pub(super) fn router<S>() -> Router<S>
 where
     S: SessionState + Clone + Send + Sync + 'static,
 {
-    Router::new().route(
-        "/api/admin/accounts/inspections",
-        get(list::<S>).post(update::<S>),
-    )
+    Router::new()
+        .route(
+            "/api/admin/accounts/inspections/rules",
+            get(rules::<S>).post(set_rules::<S>),
+        )
+        .route(
+            "/api/admin/accounts/inspections",
+            get(list::<S>).post(update::<S>),
+        )
 }
 
 #[derive(Deserialize)]
@@ -53,4 +58,26 @@ async fn update<S: SessionState + Send + Sync>(
     }
     .map_err(map_service_error)?;
     Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(true)))
+}
+
+async fn rules<S: SessionState + Send + Sync>(
+    _auth: AdminAuth,
+    State(state): State<S>,
+) -> impl IntoResponse {
+    let data = state.admin_services().credential_ops().rules().await;
+    AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data))
+}
+
+async fn set_rules<S: SessionState + Send + Sync>(
+    _auth: AdminAuth,
+    State(state): State<S>,
+    AdminJson(input): AdminJson<gateway_admin::InspectionRules>,
+) -> Result<impl IntoResponse, AdminError> {
+    state
+        .admin_services()
+        .credential_ops()
+        .set_rules(input)
+        .await
+        .map_err(map_service_error)?;
+    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(input)))
 }

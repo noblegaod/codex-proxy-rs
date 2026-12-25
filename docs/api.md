@@ -1563,7 +1563,8 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 | `POST` | `/api/admin/accounts/oauth/start` | `{ provider, name, accountId?, outboundProxyId? }` | 为支持登录的 Provider 创建 flow；`accountId` 表示重新授权 |
 | `POST` | `/api/admin/accounts/oauth/complete` | `{ provider, flowId, callbackUrl, settings?, requireSameIdentity? }` | 消费 OAuth callback；首次授权可附带账号设置，重新授权保留原设置。管理页默认对 OpenAI 续授权传 `requireSameIdentity: true`，拒绝 Provider 标识的身份替换，省略时兼容原换号行为 |
 | `GET` | `/api/admin/accounts/inspections` | 无 | 管理员读取本实例按账号 ID 索引的巡检开关、复验排期、连续异常次数及最近 30 天内每账号最多 100 次巡检结果 |
-| `POST` | `/api/admin/accounts/inspections` | `{ accountId, action }` | `enable` 启用定时巡检，`pause` 取消排期，`inspect` 立即检查。返回 true 表示操作已完成，巡检结论从 GET 读取 |
+| `POST` | `/api/admin/accounts/inspections` | `{ accountId, action }` | `enable` 启用定时巡检，`pause` 取消排期，`inspect` 立即检查。账号停用时跳过定时巡检，手动检查和授权后复验不恢复调度。代理停用时均跳过。跳过不计入连续异常。返回 true 表示操作已完成，巡检结论从 GET 读取 |
+| `GET` / `POST` | `/api/admin/accounts/inspections/rules` | GET 无参数；POST 完整提交 `intervalMinutes`、`retryMinutes`（1–1440）、`failureThreshold`（1–20）、`cooldownMinutes`（1–10080） | 返回当前规则。默认值依次为 30、5、2、30。保存后重新安排已启用的定时巡检 |
 
 ### 每日排班
 

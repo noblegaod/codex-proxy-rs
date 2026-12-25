@@ -101,6 +101,29 @@ export interface InspectionState {
   history: Inspection[]
 }
 
+export interface InspectionRules {
+  intervalMinutes: number
+  retryMinutes: number
+  failureThreshold: number
+  cooldownMinutes: number
+}
+
+export function getInspectionRules(options: RequestOptions = {}) {
+  return request<InspectionRules>({
+    url: '/api/admin/accounts/inspections/rules',
+    method: 'GET',
+    ...options,
+  })
+}
+
+export function saveInspectionRules(data: InspectionRules) {
+  return request<InspectionRules>({
+    url: '/api/admin/accounts/inspections/rules',
+    method: 'POST',
+    data,
+  })
+}
+
 export function getInspections(options: RequestOptions = {}) {
   return request<Record<string, InspectionState>>({
     url: '/api/admin/accounts/inspections',
@@ -114,7 +137,7 @@ export function runInspection(accountId: string, action: 'enable' | 'pause' | 'i
     url: '/api/admin/accounts/inspections',
     method: 'POST',
     data: { accountId, action },
-    timeout: 25_000,
+    timeout: 40_000,
   })
 }
 

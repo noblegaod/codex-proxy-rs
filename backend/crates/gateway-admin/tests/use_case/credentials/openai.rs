@@ -92,6 +92,56 @@ async fn inspections_persist_backoff_and_respect_pause() {
 }
 
 #[tokio::test]
+async fn inspection_skips_do_not_count_as_failures_and_manual_checks_respect_proxy_state() {
+    let log = events();
+    let mut account = super::account_record("openai");
+    account.enabled = false;
+    let store = FakeAccountStore::with_account(account.clone(), log.clone());
+    let services = service(FakeProviderAdmin::new("openai", log), store.clone()).await;
+    let ops = services.credential_ops();
+    let dir = tempfile::tempdir().unwrap();
+    let id = ProviderAccountId::new("acct_test").unwrap();
+    tokio::fs::write(
+        dir.path().join("credential-inspections.json"),
+        br#"{"acct_test":{"enabled":true,"failures":6,"history":[{"source":"scheduled","at":"2025-01-01T00:00:00Z","result":"disabled","models":0}]}}"#,
+    )
+    .await
+    .unwrap();
+    ops.restore(dir.path()).await.unwrap();
+    assert_eq!(ops.states().await[id.as_str()].failures, 0);
+    let mut rules = ops.rules().await;
+    rules.interval_minutes = 45;
+    rules.failure_threshold = 1;
+    rules.cooldown_minutes = 60;
+    ops.set_rules(rules).await.unwrap();
+    ops.inspect(&id, false).await.unwrap();
+    let row = &ops.states().await[id.as_str()];
+    assert_eq!(row.history[0].result, "account_disabled");
+    assert_eq!(row.failures, 0);
+    assert_eq!(
+        row.next_at.unwrap() - row.history[0].at,
+        chrono::TimeDelta::minutes(45)
+    );
+    ops.inspect(&id, true).await.unwrap();
+    let row = &ops.states().await[id.as_str()];
+    assert_eq!(row.history[0].result, "empty");
+    assert_eq!(
+        row.next_at.unwrap() - row.history[0].at,
+        chrono::TimeDelta::minutes(60)
+    );
+    account.outbound_proxy_enabled = false;
+    store.set_accounts(vec![account]);
+    ops.inspect(&id, true).await.unwrap();
+    ops.restore(dir.path()).await.unwrap();
+    let row = &ops.states().await[id.as_str()];
+    assert_eq!(row.history[0].result, "proxy_disabled");
+    assert_eq!(row.failures, 0);
+    assert_eq!(ops.rules().await, rules);
+    rules.interval_minutes = 0;
+    assert!(ops.set_rules(rules).await.is_err());
+}
+
+#[tokio::test]
 async fn openai_delete_should_commit_then_release_provider_resources() {
     let events = events();
     let provider = FakeProviderAdmin::new("openai", events.clone());
