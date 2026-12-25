@@ -1269,6 +1269,39 @@ pub(crate) async fn insert_client_api_key_in_transaction(
     Ok(())
 }
 
+// 创建事务推进配置版本后再更新范围，防止旧设置草稿覆盖新密钥
+pub(super) async fn include_new_routing_key(
+    transaction: &mut Transaction<'_, Postgres>,
+    id: &str,
+) -> StoreResult<bool> {
+    let routing: Option<sqlx::types::Json<gateway_core::settings::SessionRouting>> =
+        sqlx::query_scalar(
+            "select openai_request_settings_json -> 'sessionRouting'
+             from runtime_settings where id = 1",
+        )
+        .fetch_one(&mut **transaction)
+        .await
+        .map_err(|source| postgres_unavailable("read session routing", source))?;
+    let Some(sqlx::types::Json(mut routing)) = routing else {
+        return Ok(false);
+    };
+    if routing.client_key_ids.iter().any(|key| key == id) {
+        return Ok(false);
+    }
+    routing.client_key_ids.push(id.to_owned());
+    routing.validate_key_scope().map_err(invalid)?;
+    sqlx::query(
+        "update runtime_settings set openai_request_settings_json =
+            jsonb_set(openai_request_settings_json, '{sessionRouting,clientKeyIds}', $1::jsonb),
+            settings_revision = config_revision where id = 1",
+    )
+    .bind(sqlx::types::Json(routing.client_key_ids))
+    .execute(&mut **transaction)
+    .await
+    .map_err(|source| postgres_unavailable("extend session routing", source))?;
+    Ok(true)
+}
+
 // 同一语句的表快照是更新前的值，RETURNING 给出实际写回值
 // 只比较可编辑列，批量更新按字段取并集，明文 Key 与实时用量不进入审计
 fn client_key_update_sql(update: &'static str) -> sqlx::AssertSqlSafe<String> {

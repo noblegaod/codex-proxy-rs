@@ -212,11 +212,9 @@ impl CodexBackendClient {
 
 fn locked_identity_error() -> CodexClientError {
     CodexClientError::Outbound(Box::new(
-        ProviderError::invalid_request(
-            "The outbound identity of a locked session cannot be changed.",
-        )
-        .with_retry_prohibited()
-        .with_request_details("session_outbound_identity_mismatch", None),
+        ProviderError::invalid_request("会话已锁定出站身份，请恢复原代理和客户端配置后重试。")
+            .with_retry_prohibited()
+            .with_request_details("session_outbound_identity_mismatch", None),
     ))
 }
 

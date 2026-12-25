@@ -404,6 +404,82 @@ async fn batch_limits_and_profiles_keep_each_keys_budget_ledger_and_unselected_p
 }
 
 #[tokio::test]
+async fn new_key_joins_active_routing_without_selecting_older_keys() {
+    use gateway_admin::model::{MutationActor, MutationContext, client_keys::NewClientKey};
+    use gateway_core::policy::RateLimits;
+    use gateway_store::postgres::{PgRuntimeSnapshotRepository, RuntimeSnapshotRepository};
+
+    let Some(database) = TestDatabase::create("new_key_routing").await else {
+        return;
+    };
+    let store = PgAdminClientKeyStore::new(database.pool.clone());
+    let snapshot = PgRuntimeSnapshotRepository::new(database.pool.clone());
+    let context = MutationContext {
+        actor: MutationActor::System,
+        request_id: "create-routed-key".to_owned(),
+    };
+    let command = |n: u32| NewClientKey {
+        validity: Default::default(),
+        peer_sharing: Default::default(),
+        request_profile_overrides: Default::default(),
+        id: ClientApiKeyId::new(format!("key_{n:032x}")).unwrap(),
+        name: format!("router {n}"),
+        label: None,
+        group_ids: Vec::new(),
+        limits: RateLimits::unlimited(),
+        budget: Default::default(),
+        plaintext: uuid::Uuid::new_v4().simple().to_string(),
+    };
+    for n in 1..=2 {
+        store.create_client_key(command(n), &context).await.unwrap();
+    }
+    let before = snapshot.load_runtime_snapshot().await.unwrap();
+    assert!(
+        before
+            .settings
+            .openai_request_settings()
+            .session_routing
+            .is_none()
+    );
+    let routing = gateway_core::settings::SessionRouting {
+        mode: gateway_core::settings::SessionRoutingMode::Sub2apiUser,
+        client_key_ids: vec![command(1).id.as_str().to_owned()],
+        creation_minutes: 10,
+        renewal_minutes: 5,
+        queue_minutes: 0,
+        adopt_existing: false,
+        require_installation: true,
+    };
+    sqlx::query("update runtime_settings set openai_request_settings_json = jsonb_set(openai_request_settings_json, '{sessionRouting}', $1::jsonb) where id = 1")
+        .bind(sqlx::types::Json(routing))
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(
+        store.create_client_key(command(3), &context),
+        store.create_client_key(command(4), &context),
+    );
+    a.unwrap();
+    b.unwrap();
+    let after = snapshot.load_runtime_snapshot().await.unwrap();
+    let fresh: bool = sqlx::query_scalar(
+        "select settings_revision = config_revision from runtime_settings where id = 1",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(fresh);
+    let settings = after.settings.openai_request_settings();
+    assert!(settings.routing_for(&command(2).id).is_none());
+    for n in [1, 3, 4] {
+        let selected = settings.routing_for(&command(n).id).unwrap();
+        assert!(selected.require_installation);
+        assert_eq!(selected.client_key_ids.len(), 3);
+    }
+    database.close().await;
+}
+
+#[tokio::test]
 async fn custom_keys_persist_exactly_and_keep_short_keys_masked() {
     use gateway_admin::model::{MutationActor, MutationContext, client_keys::NewClientKey};
     use gateway_core::policy::RateLimits;

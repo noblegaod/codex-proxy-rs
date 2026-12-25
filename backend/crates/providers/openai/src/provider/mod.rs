@@ -181,7 +181,7 @@ impl PreparedGenerateRequest {
                 != self.sub2api_user
         {
             return Err(ProviderError::invalid_request(
-                "This response does not belong to the current Sub2API user.",
+                "这条回复属于其他用户。请切回原 Sub2API 用户继续，或新建对话并发送必要上下文。",
             )
             .with_request_details(
                 "sub2api_continuation_mismatch",
@@ -923,7 +923,7 @@ impl Provider for CodexProvider {
             .is_none()
         {
             return Err(ProviderError::invalid_request(
-                "This relay key requires a Sub2API user and key ID.",
+                "缺少 Sub2API 用户或密钥标识。请通过 Sub2API 发起请求；直连 CPR 请使用未纳入此策略的密钥。",
             )
             .with_request_details("sub2api_identity_required", None)
             .with_retry_prohibited());
@@ -937,7 +937,7 @@ impl Provider for CodexProvider {
         }
         if locked && adapted {
             return Err(ProviderError::invalid_request(
-                "Locked sessions require a native Responses route.",
+                "当前会话已锁定账号，请切回原生 /v1/responses 接口继续。",
             ));
         }
         let profile = locked
@@ -1025,7 +1025,7 @@ impl Provider for CodexProvider {
         if locked && adapter.is_some() {
             lease.release().await.map_err(map_selection_error)?;
             return Err(ProviderError::invalid_request(
-                "Locked sessions require a native Responses route.",
+                "当前会话已锁定账号，请切回原生 /v1/responses 接口继续。",
             ));
         }
         if adapter.is_some() {

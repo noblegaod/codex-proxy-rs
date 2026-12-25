@@ -68,7 +68,7 @@ pub(crate) fn validate_locked_session(
         })
     {
         return Err(gateway_core::error::ProviderError::invalid_request(
-            "Conflicting session identifiers. Send one consistent session ID.",
+            "会话标识冲突，请检查请求头和请求体，使用同一个会话 ID 后重试。",
         )
         .with_request_details("session_identity_conflict", Some("session_id"))
         .with_retry_prohibited());

@@ -3,7 +3,7 @@
 use super::super::{
     account_groups::insert_account_group_in_transaction,
     append_admin_audit_event_in_transaction, bump_config_revision_in_transaction,
-    client_keys::{NewClientApiKey, insert_client_api_key_in_transaction},
+    client_keys::{NewClientApiKey, include_new_routing_key, insert_client_api_key_in_transaction},
 };
 use super::PgPluginStore;
 use crate::{admin_revision, admin_store_error, mutation_audit};
@@ -75,7 +75,15 @@ async fn finish<T>(
         let revision = bump_config_revision_in_transaction(&mut tx)
             .await
             .map_err(|e| admin_store_error("plugin resource", e))?;
-        let audit = mutation_audit(context, kind, id, vec!["plugin_owned_resource".to_owned()]);
+        let mut fields = vec!["plugin_owned_resource".to_owned()];
+        if kind == MutationAuditOperation::ClientApiKeyPluginReconcile
+            && include_new_routing_key(&mut tx, id)
+                .await
+                .map_err(|e| admin_store_error("plugin resource", e))?
+        {
+            fields.push("openai_request_settings".to_owned());
+        }
+        let audit = mutation_audit(context, kind, id, fields);
         append_admin_audit_event_in_transaction(&mut tx, audit, revision)
             .await
             .map_err(|e| admin_store_error("plugin resource", e))?;

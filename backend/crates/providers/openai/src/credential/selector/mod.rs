@@ -125,7 +125,7 @@ pub enum CredentialSelectionError {
     SessionBound(#[source] Box<CredentialSelectionError>),
     #[error(transparent)]
     QueueRejected(#[from] QueueRejection),
-    #[error("{0} Timed out waiting for the session to switch accounts.")]
+    #[error("{0}等待切换已超时，请回到主对话处理后再重试。")]
     IneligibleSessionAccountTimeout(&'static str),
     #[error("no eligible Codex account")]
     NoEligibleCredential,

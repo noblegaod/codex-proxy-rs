@@ -64,7 +64,7 @@ watch(() => !!settings.value, (active) => {
         <ZSegmented v-model="mode" :aria-label="t('settings.sessionRouting.level')" :options="modes" :disabled="disabled" />
       </ZFormItem>
       <template v-if="settings">
-        <ZFormItem prop="openaiRequestSettings.sessionRouting.clientKeyIds" :label="t('settings.sessionRouting.scope')">
+        <ZFormItem prop="openaiRequestSettings.sessionRouting.clientKeyIds" :label="t('settings.sessionRouting.scope')" :description="t('settings.sessionRouting.autoScope')">
           <ZSelect v-model="settings.clientKeyIds" :options="options" multiple filterable :loading="loading" :disabled="disabled" :aria-label="t('settings.sessionRouting.scope')" class="w-full" />
         </ZFormItem>
         <ZFormItem :label="t('settings.sessionRouting.renewal')" :description="t('settings.sessionRouting.renewalHelp')">

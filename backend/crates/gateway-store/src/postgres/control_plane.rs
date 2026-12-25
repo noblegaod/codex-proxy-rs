@@ -252,6 +252,13 @@ impl PgControlPlaneRepository {
                         "routing_scope:groups".to_owned()
                     });
                     insert_client_api_key_in_transaction(&mut transaction, &key).await?;
+                    if super::client_keys::include_new_routing_key(&mut transaction, &key.id)
+                        .await?
+                    {
+                        audit
+                            .changed_fields
+                            .push("openai_request_settings".to_owned());
+                    }
                 }
                 ControlPlaneMutation::UpdateClientApiKey(key) => {
                     audit.changed_fields =

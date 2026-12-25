@@ -156,7 +156,7 @@ impl CredentialSelectionInput<'_> {
 fn identity_mismatch() -> CredentialSelectionError {
     CredentialSelectionError::SessionRouting {
         code: "session_outbound_identity_mismatch",
-        message: "The outbound identity for this session is unavailable or has changed. Start a new session.",
+        message: "会话的出站身份已变更或不可用，请恢复原代理和客户端身份。按会话锁定时也可新建对话。",
     }
 }
 
@@ -604,7 +604,7 @@ impl CodexCredentialSelector {
         {
             return Err(CredentialSelectionError::SessionRouting {
                 code: "session_identity_conflict",
-                message: "Session identity changed after account selection. Start a new session.",
+                message: "选择账号后会话标识发生变化，请检查中继是否改写了会话 ID，再新建对话。",
             });
         }
         if let (Some(identity), Some(key)) = (&lease.locked_identity, &lease.admitted_session) {
@@ -992,7 +992,7 @@ impl CodexCredentialSelector {
         if locked && (binding_key.is_none() || cache_preference) {
             return Err(CredentialSelectionError::SessionRouting {
                 code: "session_id_required",
-                message: "An explicit session ID is required for locked routing.",
+                message: "完全黏性需要明确的会话 ID，请用支持会话标识的客户端新建对话。",
             });
         }
         let mut policy = request.attempt.account_selection_policy();
@@ -1116,14 +1116,14 @@ impl CodexCredentialSelector {
                         {
                             return Err(CredentialSelectionError::SessionRouting {
                                 code: "session_adoption_required",
-                                message: "This session predates locked routing. Start a new session.",
+                                message: "旧会话尚未接管，请新建对话，或请管理员核对原绑定后开启接管。",
                             });
                         }
                     }
                     None if observed_locked || !request.can_create_locked_route() => {
                         return Err(CredentialSelectionError::SessionRouting {
                             code: "session_route_missing",
-                            message: "No current binding for this session. Start a new session.",
+                            message: "未找到有效绑定。请从主对话发起新请求，带上必要上下文，不要沿用旧响应 ID。",
                         });
                     }
                     None => {}
@@ -1548,9 +1548,9 @@ impl CodexCredentialSelector {
                         (Some(model), Some(scope))
                             if scope.allows(account) && !scope.allows_model(account, model) =>
                         {
-                            "The parent session's account does not allow the requested model."
+                            "主对话绑定的账号不支持所选模型，请改用该账号可用的模型。"
                         }
-                        _ => "The parent session's account cannot serve this request.",
+                        _ => "主对话绑定的账号当前不可用，请检查账号状态和密钥分组。",
                     };
                     CredentialSelectionError::IneligibleSessionAccountTimeout(reason)
                 } else {

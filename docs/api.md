@@ -3129,7 +3129,7 @@ Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，优先�
 }
 ```
 
-- `clientKeyIds`：1–200 个 Client Key 记录 ID，不是密钥明文。该策略不改变分组授权、账号资格、模型范围或预算。
+- `clientKeyIds`：1–200 个 Client Key 记录 ID，不是密钥明文。启用后新建的入口密钥自动加入当前策略，保留已有选择；直连密钥不应使用 Sub2API 用户模式，可在设置中移除。达到 200 个时需先缩小生效范围再创建。该策略不改变分组授权、账号资格、模型范围或预算。
 - `mode: "key"`：同一 Key 的请求共享账号偏好，满载可分流。只共享选号偏好，不共享原生响应归属。
 - `mode: "session"`：按 Key 与逻辑会话优先复用账号，满载可分流。没有显式会话时不靠消息内容建档。
 - `mode: "sub2api_user"`：仅为受信任的 Sub2API 中继选择专用 Client Key。网关覆盖并传入正整数 `X-Sub2API-User-Id` 和 `X-Sub2API-Key-Id`，CPR 仅在内部使用，不透传至模型服务。仅按 CPR Key 和 Sub2API 用户编号原子绑定账号，Sub2API 密钥编号只做请求观测。用户身份完整的原生 Responses 根请求即使无显式会话 ID 也可建档；显式会话标识仍须一致，子线程与续写只能跟随，账号不可用时不换号。此模式不使用 UUIDv7 建档窗口，过期后新的根请求可以重新选号。用户身份无效或续写主体不一致时拒绝请求。管理员请求明细可用 `sub2apiActor=U42`、`K7` 或 `S0123456789ab` 精确筛选，返回 `sub2apiActor`、`sub2apiSession`（可选）。不修改计费密钥、分组或权限。

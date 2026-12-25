@@ -1597,11 +1597,11 @@ async fn child_model_mismatch_waits_for_the_parent_or_splits_by_affinity_mode() 
     for (scope, reason) in [
         (
             scope.clone(),
-            "The parent session's account does not allow the requested model.",
+            "主对话绑定的账号不支持所选模型，请改用该账号可用的模型。",
         ),
         (
             Arc::new(scope.excluding_account(ProviderAccountId::new("acct_subagent_a").unwrap())),
-            "The parent session's account cannot serve this request.",
+            "主对话绑定的账号当前不可用，请检查账号状态和密钥分组。",
         ),
     ] {
         let strict = context_with_affinity_policy(
@@ -1623,7 +1623,7 @@ async fn child_model_mismatch_waits_for_the_parent_or_splits_by_affinity_mode() 
         let gateway = gateway_core::error::GatewayError::from_provider(&error);
         assert_eq!(
             gateway.client_message(),
-            format!("{reason} Timed out waiting for the session to switch accounts.")
+            format!("{reason}等待切换已超时，请回到主对话处理后再重试。")
         );
         assert!(
             error
@@ -2222,6 +2222,13 @@ async fn sub2api_user_binding_preserves_owner_across_sessions_and_separates_user
     assert_eq!(
         error.client_visible_upstream_error().unwrap().code(),
         Some("session_route_missing")
+    );
+    assert!(
+        error
+            .client_visible_upstream_error()
+            .unwrap()
+            .message()
+            .contains("主对话")
     );
     assert_eq!(error.send_state(), UpstreamSendState::NotSent);
     assert!(error.retry_is_prohibited());

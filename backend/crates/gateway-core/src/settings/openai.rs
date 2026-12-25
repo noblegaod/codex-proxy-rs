@@ -28,6 +28,22 @@ pub struct SessionRouting {
     pub require_installation: bool,
 }
 
+impl SessionRouting {
+    pub fn validate_key_scope(&self) -> Result<(), &'static str> {
+        if self.client_key_ids.is_empty()
+            || self.client_key_ids.len() > 200
+            || self.client_key_ids.iter().any(|id| {
+                !id.strip_prefix("key_").is_some_and(|key| {
+                    key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+            })
+        {
+            return Err("会话黏性需选择 1 至 200 个有效密钥，请在路由配置中调整");
+        }
+        Ok(())
+    }
+}
+
 /// OpenAI 请求策略与覆盖值
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -65,13 +81,7 @@ impl OpenAiRequestSettings {
 
     pub fn validate(&self) -> Result<(), &'static str> {
         if let Some(routing) = &self.session_routing
-            && (routing.client_key_ids.is_empty()
-                || routing.client_key_ids.len() > 200
-                || routing.client_key_ids.iter().any(|id| {
-                    !id.strip_prefix("key_").is_some_and(|key| {
-                        key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())
-                    })
-                })
+            && (routing.validate_key_scope().is_err()
                 || routing.creation_minutes > 1440
                 || routing.renewal_minutes > 43200
                 || routing.queue_minutes > 60)

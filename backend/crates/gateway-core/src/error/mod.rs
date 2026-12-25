@@ -623,7 +623,7 @@ impl ProviderError {
         .with_retry_prohibited()
         .with_request_details("session_migration_blocked", None)
         .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
-            "The account linked to this session is unavailable. Start a new session.",
+            "原会话账号当前不可用，未自动换号。请稍后重试或联系管理员恢复账号；按会话锁定时可新建对话并补充必要上下文。",
             Some("session_migration_blocked".to_owned()),
             Some("invalid_request_error".to_owned()),
         ))

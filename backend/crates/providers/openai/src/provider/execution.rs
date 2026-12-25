@@ -229,7 +229,7 @@ impl CodexProvider {
                 && effective_guardian.is_some_and(|role| role.uses_sampler_transport())
             {
                 return Err(ProviderError::invalid_request(
-                    "The selected transport cannot send an installation ID.",
+                    "当前传输方式不支持安装标识，请使用支持安装标识的客户端和传输方式。",
                 ));
             }
             lease
