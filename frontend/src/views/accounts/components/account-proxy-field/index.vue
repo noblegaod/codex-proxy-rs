@@ -3,8 +3,9 @@ import type { ProxyOption } from './AccountProxyOption.vue'
 import { ZFormItem, ZIconButton, ZSelect } from '@codex-proxy/ui'
 import { Wifi } from '@lucide/vue'
 
-import { computed } from 'vue'
+import { computed, shallowReactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { getProxyAccounts } from '@/api'
 import { useProxyCatalog } from '@/composables/useProxyCatalog'
 import AccountProxyOption from './AccountProxyOption.vue'
 import { useAccountProxyTest } from './useAccountProxyTest'
@@ -16,6 +17,38 @@ const { t } = useI18n({ useScope: 'global' })
 const mode = defineModel<string>('mode', { required: true })
 const proxyId = defineModel<string>('proxyId', { required: true })
 const { proxies, loading, loadProxies } = useProxyCatalog()
+// 已选项和下拉项共享可见代理的查询，目录刷新后重新读取绑定
+const bindings = shallowReactive(new Map<string, string>())
+let controller: AbortController
+watch(proxies, (_current, _previous, onCleanup) => {
+  bindings.clear()
+  controller = new AbortController()
+  onCleanup(() => controller.abort())
+}, { immediate: true })
+
+async function loadBindings(proxyId: string) {
+  if (bindings.has(proxyId))
+    return
+  const { signal } = controller
+  bindings.set(proxyId, t('common.status.loading'))
+  try {
+    const names: string[] = []
+    for (let page = 1; ; page++) {
+      const result = await getProxyAccounts({ proxyId, page, pageSize: 200 }, { signal, silent: true })
+      if (signal.aborted)
+        return
+      names.push(...result.items.map(account => account.name))
+      if (page >= result.page.totalPages)
+        break
+    }
+    bindings.set(proxyId, names.join(' · '))
+  }
+  catch {
+    if (!signal.aborted)
+      bindings.set(proxyId, t('common.status.failed'))
+  }
+}
+
 // 按绑定 ID 识别代理，避免相同脱敏地址下的不同认证配置被误认
 const currentSelection = computed(() => props.currentProxyId || (props.endpoint ? 'preserve' : 'deployment'))
 const options = computed<ProxyOption[]>(() => [
@@ -121,14 +154,14 @@ const testHint = computed(() => selectedProxy.value?.enabled === false
             :options="options" :disabled="disabled || loading" :aria-label="t('accounts.proxy.outboundTunnel')"
           >
             <template #option="{ option }">
-              <AccountProxyOption :option="option" :result="optionTest(option)" in-option />
+              <AccountProxyOption :option="option" :result="optionTest(option)" :bindings="bindings.get(option.value)" in-option @visible="loadBindings" />
             </template>
           </ZSelect>
           <AccountProxyOption
             v-if="selectedOption"
             class="pointer-events-none absolute inset-y-0 right-9 left-3.5 text-z leading-none font-emphasis"
             :class="disabled || loading ? 'text-z-text-disabled' : 'text-z-text'"
-            :option="selectedOption" :result="selectedTest" :disabled="disabled || loading"
+            :option="selectedOption" :bindings="bindings.get(selectedOption.value)" :result="selectedTest" :disabled="disabled || loading" @visible="loadBindings"
           />
         </div>
         <ZIconButton class="shrink-0" :disabled="testing || loading || !testTarget" :aria-label="t('accounts.proxy.testExit')" @click="test">

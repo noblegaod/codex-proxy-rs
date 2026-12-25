@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { MonitorRequest, MonitorStage } from '@/api'
-import { ZButton, ZCard, ZIconButton, ZInput, ZPageHeader, ZPagination, ZSegmented, ZSelect, ZSwitch } from '@codex-proxy/ui'
+import { ZButton, ZCard, ZIconButton, ZInput, ZPageHeader, ZPagination, ZSegmented, ZSelect, ZSwitch, ZTooltip } from '@codex-proxy/ui'
 import { Copy, RefreshCw, Settings2, ShieldCheck } from '@lucide/vue'
 import { computed, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -17,7 +17,7 @@ const detail = useTemplateRef('detail')
 const { requests, minutes, snapshot, loading, stale, auto, logins, unavailable, refresh } = useMonitor()
 const tab = shallowRef('overview')
 const page = shallowRef(1)
-const pageSize = shallowRef(10)
+const pageSize = shallowRef(20)
 const search = shallowRef('')
 const showFilters = shallowRef(false)
 const stageLabel = computed<Record<MonitorStage, string>>(() => ({
@@ -68,6 +68,11 @@ function actor(row: MonitorRequest) {
   return row.sub2apiUserId
     ? `U${row.sub2apiUserId} / K${row.sub2apiKeyId}`
     : 'CPR'
+}
+function shortId(id: string) {
+  return id.length > 10
+    ? `…${id.slice(-10)}`
+    : id
 }
 const keyName = (row: MonitorRequest) => row.keyName || row.keyId
 const duration = (row: MonitorRequest) => (Math.max(0, (row.finishedAt ?? snapshot.value!.observedAt) - row.startedAt) / 1000).toFixed(2)
@@ -271,7 +276,7 @@ function reason(row: MonitorRequest) {
         </ZButton>
       </div>
       <div v-if="visible.length" class="overflow-x-auto">
-        <table class="w-full min-w-[960px] text-left text-z-sm tabular-nums">
+        <table class="w-full text-left text-z-sm whitespace-nowrap tabular-nums">
           <thead class="text-z-xs text-z-text-secondary">
             <tr>
               <th v-for="label in headings" :key="label" class="px-2 pb-2 font-medium">
@@ -280,45 +285,45 @@ function reason(row: MonitorRequest) {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="r in visible" :key="r.id" class="border-t border-z-split align-top">
-              <td class="w-48 px-2 py-3">
-                <span class="flex items-center gap-1">
+            <tr v-for="r in visible" :key="r.id" class="border-t border-z-split align-middle">
+              <td class="px-2 py-1">
+                <span class="flex items-center gap-1.5">
                   {{ time(r.startedAt) }}
+                  <ZTooltip :content="r.id" placement="top" effect="light">
+                    <button v-if="r.finishedAt != null && r.stage !== 'rejected' && !r.transport.startsWith('internal')" class="cursor-pointer font-mono text-z-xs text-z-primary hover:underline" :aria-label="r.id" @click="detail?.open({ id: r.id, logicalOutcome: r.stage })">
+                      {{ shortId(r.id) }}
+                    </button>
+                    <span v-else class="font-mono text-z-xs text-z-text-secondary">{{ shortId(r.id) }}</span>
+                  </ZTooltip>
                   <ZIconButton size="small" text :aria-label="t('navigation.monitor.copy')" @click="copy(r.id)"><Copy class="size-3.5" /></ZIconButton>
                 </span>
-                <button v-if="r.finishedAt != null && r.stage !== 'rejected' && !r.transport.startsWith('internal')" class="block cursor-pointer break-all text-left font-mono text-z-xs text-z-primary hover:underline" @click="detail?.open({ id: r.id, logicalOutcome: r.stage })">
-                  {{ r.id }}
-                </button>
-                <span v-else class="block break-all font-mono text-z-xs text-z-text-secondary">{{ r.id }}</span>
               </td>
-              <td class="max-w-44 break-all px-2 py-3">
-                {{ actor(r) }}<div class="text-z-xs text-z-text-secondary">
-                  {{ keyName(r) }}
-                </div>
+              <td class="px-2 py-1">
+                {{ actor(r) }}
+                <span class="ml-1 text-z-xs text-z-text-secondary">{{ keyName(r) }}</span>
               </td>
-              <td class="max-w-48 break-all px-2 py-3">
-                {{ r.model || '—' }}<div class="text-z-xs text-z-text-secondary">
-                  {{ r.endpoint }}
-                </div>
+              <td class="px-2 py-1">
+                {{ r.model || '—' }}
+                <span class="ml-1 text-z-xs text-z-text-secondary">{{ r.endpoint }}</span>
               </td>
-              <td class="max-w-48 break-all px-2 py-3">
+              <td class="px-2 py-1">
                 {{ account(r) }}
-                <div class="text-z-xs text-z-text-secondary">
+                <span class="ml-1 text-z-xs text-z-text-secondary">
                   {{ t('navigation.monitor.tries', { count: r.attempts }) }} · v{{ r.revision }}
-                </div>
+                </span>
               </td>
-              <td class="px-2 py-3">
+              <td class="px-2 py-1">
                 <span class="font-medium" :class="isFailure(r) ? 'text-z-error-text' : isQueued(r) ? 'text-z-warning-text' : r.stage === 'succeeded' ? 'text-z-success-text' : 'text-z-text-secondary'">
                   {{ stageLabel[r.stage] }} {{ r.status }}
                 </span>
-                <div class="text-z-xs text-z-text-secondary">
+                <span class="ml-1 text-z-xs text-z-text-secondary">
                   {{ protocol(r.transport) }}<span v-if="r.upstreamTransport"> → {{ protocol(r.upstreamTransport) }}</span>
-                </div>
+                </span>
               </td>
-              <td class="whitespace-nowrap px-2 py-3">
+              <td class="px-2 py-1">
                 {{ duration(r) }} s
               </td>
-              <td class="max-w-44 break-words px-2 py-3 text-z-xs text-z-text-secondary">
+              <td class="px-2 py-1 text-z-xs text-z-text-secondary">
                 {{ reason(r) }}
               </td>
             </tr>
