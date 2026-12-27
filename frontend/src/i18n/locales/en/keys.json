@@ -90,6 +90,7 @@
       "confirmReset": "Confirm reset"
     },
     "created": {
+      "internalBaseUrl": "Sub2API internal Base URL",
       "apiKeyCreated": "API key created",
       "description": "Copy the API key or import it into a client",
       "accessNotice": "This key grants gateway access, share it only with trusted callers",

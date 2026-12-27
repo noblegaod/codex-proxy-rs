@@ -403,6 +403,7 @@
       "disabledSuffix": "(disabled)",
       "testFailed": "(test failed)",
       "notTested": "(not tested)",
+      "searchTunnel": "Search address, region, proxy name or account",
       "outboundTunnel": "Outbound tunnel",
       "boundAccounts": "{count} linked account | {count} linked accounts",
       "testExit": "Test egress",

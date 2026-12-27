@@ -403,6 +403,7 @@
       "disabledSuffix": "（已禁用）",
       "testFailed": "（测试失败）",
       "notTested": "（未测试）",
+      "searchTunnel": "搜索地址、地区、代理名或绑定账号",
       "outboundTunnel": "出站隧道",
       "boundAccounts": "已绑 {count} 个账号",
       "testExit": "测试出口",

@@ -90,6 +90,7 @@
       "confirmReset": "確認重置"
     },
     "created": {
+      "internalBaseUrl": "Sub2API 內網位址（Base URL）",
       "apiKeyCreated": "API密鑰已創建",
       "description": "複製密鑰，或導入到客戶端",
       "accessNotice": "該密鑰具有網關訪問權限，請僅發送給可信調用方",

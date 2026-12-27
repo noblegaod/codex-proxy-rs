@@ -62,6 +62,7 @@ const fragmentLength = computed(() => Math.max(0, Math.floor((props.createdKey.l
           </ZIconButton>
         </div>
       </div>
+      <slot />
     </div>
 
     <template #footer="{ close }">

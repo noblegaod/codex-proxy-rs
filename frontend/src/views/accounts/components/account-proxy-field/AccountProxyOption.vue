@@ -28,10 +28,9 @@ watchEffect(() => {
     emit('visible', proxy.id)
 })
 const muted = computed(() => props.disabled || props.option.disabled)
-const location = computed(() => props.option.proxy && proxyExitLocation(props.option.proxy))
-const country = computed(() => location.value?.country)
-const region = computed(() => location.value
-  ? `${countryName(location.value.country)} · ${location.value.city}`
+const country = computed(() => props.option.proxy && proxyExitLocation(props.option.proxy)?.country)
+const region = computed(() => country.value
+  ? countryName(country.value)
   : props.option.proxy && proxyExitUnavailableLabel(props.option.proxy))
 const flag = computed(() => country.value && countryFlagUrl(country.value))
 const countLabel = computed(() => t('accounts.proxy.boundAccounts', { count: props.option.proxy?.accountCount }))
@@ -47,8 +46,8 @@ function showCount(event: Event) {
   <span ref="root" class="@container flex min-w-0 flex-1 items-center gap-2">
     <img v-if="country && flag" :src="flag" :alt="countryName(country)" class="size-4.5 shrink-0" loading="lazy" decoding="async">
     <span class="flex min-w-0 flex-1 items-center gap-x-2 gap-y-0.5 @max-xs:flex-wrap">
-      <span class="min-w-0 truncate" :class="{ 'max-w-1/2 shrink-0': option.description || option.proxy }">{{ option.label }}</span>
-      <span v-if="option.description" class="min-w-0 truncate font-normal @max-xs:text-z-xs" :class="[muted ? 'text-z-text-disabled' : 'text-z-text-tertiary', { '@max-xs:hidden': option.proxy && !inOption, '@max-xs:order-last @max-xs:w-full': option.proxy && inOption }]">
+      <span class="min-w-0 truncate" :class="{ 'max-w-1/2 shrink-0': option.description, 'max-w-2/3 shrink-0': option.proxy }">{{ option.label }}</span>
+      <span v-if="option.description" class="min-w-0 truncate font-normal @max-xs:text-z-xs" :class="muted ? 'text-z-text-disabled' : 'text-z-text-tertiary'">
         {{ option.description }}
       </span>
       <span v-if="option.proxy" class="min-w-0 truncate text-z-xs @max-xs:flex-1 @xs:max-w-1/4 @xs:shrink-0">{{ region }}</span>

@@ -3,10 +3,11 @@ import type { ProxyOption } from './AccountProxyOption.vue'
 import { ZFormItem, ZIconButton, ZSelect } from '@codex-proxy/ui'
 import { Wifi } from '@lucide/vue'
 
-import { computed, shallowReactive, watch } from 'vue'
+import { computed, shallowReactive, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getProxyAccounts } from '@/api'
 import { useProxyCatalog } from '@/composables/useProxyCatalog'
+import { countryName, proxyExitLocation } from '@/utils/proxyLocation'
 import AccountProxyOption from './AccountProxyOption.vue'
 import { useAccountProxyTest } from './useAccountProxyTest'
 
@@ -17,6 +18,8 @@ const { t } = useI18n({ useScope: 'global' })
 const mode = defineModel<string>('mode', { required: true })
 const proxyId = defineModel<string>('proxyId', { required: true })
 const { proxies, loading, loadProxies } = useProxyCatalog()
+const menuOpen = shallowRef(false)
+const keyword = shallowRef('')
 // 已选项和下拉项共享可见代理的查询，目录刷新后重新读取绑定
 const bindings = shallowReactive(new Map<string, string>())
 let controller: AbortController
@@ -49,6 +52,22 @@ async function loadBindings(proxyId: string) {
   }
 }
 
+// 输入关键词后再补齐未滚入视区的绑定，逐个读取并复用已选项缓存
+watch(() => !!keyword.value, async (searching, _, onCleanup) => {
+  if (!searching)
+    return
+  let stopped = false
+  onCleanup(() => {
+    stopped = true
+  })
+  for (const proxy of proxies.value) {
+    if (stopped)
+      return
+    if (proxy.accountCount && !bindings.has(proxy.id))
+      await loadBindings(proxy.id)
+  }
+})
+
 // 按绑定 ID 识别代理，避免相同脱敏地址下的不同认证配置被误认
 const currentSelection = computed(() => props.currentProxyId || (props.endpoint ? 'preserve' : 'deployment'))
 const options = computed<ProxyOption[]>(() => [
@@ -73,7 +92,7 @@ const options = computed<ProxyOption[]>(() => [
   },
   ...proxies.value.map(proxy => ({
     proxy,
-    label: `${proxy.name.trim() || proxy.endpoint}${!proxy.enabled
+    label: `${proxy.endpoint}${!proxy.enabled
       ? t('accounts.proxy.disabledSuffix')
       : proxy.lastTest?.success
         ? ''
@@ -81,12 +100,30 @@ const options = computed<ProxyOption[]>(() => [
           ? t('accounts.proxy.testFailed')
           : t('accounts.proxy.notTested')}`,
     value: proxy.id,
-    description: proxy.name.trim()
-      ? proxy.endpoint
-      : undefined,
     disabled: !proxy.enabled,
   })),
 ])
+const filteredOptions = computed(() => {
+  if (!keyword.value)
+    return options.value
+  return options.value.filter((option) => {
+    const proxy = option.proxy
+    const location = proxy && proxyExitLocation(proxy)
+    return [
+      option.label,
+      option.description,
+      proxy?.name,
+      location?.country,
+      location && countryName(location.country),
+      bindings.get(option.value),
+    ].join(' ').toLowerCase().includes(keyword.value)
+  })
+})
+
+function filterTunnels(query: string) {
+  keyword.value = query.trim().toLowerCase()
+}
+
 const selection = computed({
   get: () => mode.value === 'proxy'
     ? proxyId.value
@@ -147,23 +184,23 @@ const testHint = computed(() => selectedProxy.value?.enabled === false
   <ZFormItem :prop="formProp" :show-message="false" :label="t('accounts.proxy.outboundTunnel')">
     <div class="grid w-full min-w-0 gap-1.5">
       <div class="flex min-w-0 gap-2">
-        <div class="relative min-w-0 flex-1">
-          <!-- ZSelect 只有下拉项插槽，保留触发按钮和箭头，选中内容与下拉项共用布局 -->
-          <ZSelect
-            v-model="selection" class="w-full" :class="{ '[&_[role=combobox]+div]:invisible': selectedOption }"
-            :options="options" :disabled="disabled || loading" :aria-label="t('accounts.proxy.outboundTunnel')"
-          >
-            <template #option="{ option }">
-              <AccountProxyOption :option="option" :result="optionTest(option)" :bindings="bindings.get(option.value)" in-option @visible="loadBindings" />
-            </template>
-          </ZSelect>
-          <AccountProxyOption
-            v-if="selectedOption"
-            class="pointer-events-none absolute inset-y-0 right-9 left-3.5 text-z leading-none font-emphasis"
-            :class="disabled || loading ? 'text-z-text-disabled' : 'text-z-text'"
-            :option="selectedOption" :bindings="bindings.get(selectedOption.value)" :result="selectedTest" :disabled="disabled || loading" @visible="loadBindings"
-          />
-        </div>
+        <ZSelect
+          v-model="selection" class="min-w-0 flex-1" filterable :filter-method="filterTunnels"
+          :options="filteredOptions" :disabled="disabled || loading" :aria-label="t('accounts.proxy.outboundTunnel')"
+          @visible-change="menuOpen = $event"
+        >
+          <template #label>
+            <span v-if="menuOpen" class="text-z-text-quaternary">{{ t('accounts.proxy.searchTunnel') }}</span>
+            <AccountProxyOption
+              v-else-if="selectedOption"
+              :class="disabled || loading ? 'text-z-text-disabled' : 'text-z-text'"
+              :option="selectedOption" :bindings="bindings.get(selectedOption.value)" :result="selectedTest" :disabled="disabled || loading" @visible="loadBindings"
+            />
+          </template>
+          <template #option="{ option }">
+            <AccountProxyOption :option="option" :result="optionTest(option)" :bindings="bindings.get(option.value)" in-option @visible="loadBindings" />
+          </template>
+        </ZSelect>
         <ZIconButton class="shrink-0" :disabled="testing || loading || !testTarget" :aria-label="t('accounts.proxy.testExit')" @click="test">
           <Wifi class="size-4" />
         </ZIconButton>

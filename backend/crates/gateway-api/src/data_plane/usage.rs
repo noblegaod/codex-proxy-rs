@@ -44,11 +44,12 @@ async fn usage(
         Ok(client) => client,
         Err(error) => return client_access_error_response(error.into()),
     };
+    let include_quota = headers.get("x-sub2api-quota").is_some_and(|v| v == "1");
     plugin_middleware::query_response(
         state.data_plane().execution(),
         client,
         RequestInput::query(super::router::USAGE_PATH.to_owned(), None, &headers),
-        move |client| usage_response(state, client, uri),
+        move |client| usage_response(state, client, include_quota, uri),
     )
     .await
 }
@@ -56,6 +57,7 @@ async fn usage(
 async fn usage_response(
     state: ApiState,
     client: AuthenticatedClient,
+    include_quota: bool,
     uri: axum::http::Uri,
 ) -> Response {
     // 范围只能来自宿主认证后的身份，不接受插件或调用者指定 Key、账号或时间窗口
@@ -86,12 +88,84 @@ async fn usage_response(
             .into_response();
         }
     };
-    Json(json!({
+    let mut body = json!({
         "unit": "USD",
         "daily": window(budget.limits.daily_usd, budget.daily_used_usd, budget.daily_resets_at()),
         "weekly": window(budget.limits.weekly_usd, budget.weekly_used_usd, budget.weekly_resets_at()),
+    });
+    if include_quota
+        && client
+            .snapshot()
+            .settings()
+            .openai_request_settings()
+            .routing_for(client.policy().key_id())
+            .is_some_and(|r| r.mode == gateway_core::settings::SessionRoutingMode::Sub2apiUser)
+        && let Some(quota) = subscription_quota(&state, &client).await
+    {
+        body["subscription"] = quota;
+    }
+    Json(body).into_response()
+}
+
+// 仅专用分组可查看订阅快照。多账号池没有统一的重置点，不合并百分比。
+async fn subscription_quota(state: &ApiState, client: &AuthenticatedClient) -> Option<Value> {
+    use gateway_admin::model::provider_credentials::QuotaLocalUsageAttribution;
+
+    let scope = client.catalog_scope();
+    if scope.routing_snapshot().groups_snapshot().is_empty() {
+        return None;
+    }
+    let mut single = None;
+    let mut count = 0;
+    for (index, id) in scope
+        .allowed_account_ids()
+        .filter(|id| {
+            scope
+                .account_provider(id)
+                .is_some_and(|p| p.as_str() == "openai")
+        })
+        .enumerate()
+    {
+        if index >= 8 {
+            return Some(json!({"status": "pool"}));
+        }
+        let item = state
+            .admin_services()
+            .accounts()
+            .quota(id, false)
+            .await
+            .ok()?;
+        if item.account.enabled {
+            count += 1;
+            single = Some(item.quota);
+        }
+    }
+    if count != 1 {
+        return Some(json!({"status": if count == 0 { "empty" } else { "pool" }}));
+    }
+    let quota = single?;
+    let windows: Vec<_> = quota
+        .windows
+        .iter()
+        .filter(|w| {
+            w.local_usage_attribution == QuotaLocalUsageAttribution::AccountWide
+                && w.limit_id.as_deref() == Some("codex")
+                && matches!(w.window_seconds, Some(18_000 | 604_800))
+                && w.used_percent.is_some()
+        })
+        .map(|w| {
+            json!({
+                "seconds": w.window_seconds,
+                "usedPercent": w.used_percent,
+                "resetAt": w.reset_at,
+            })
+        })
+        .collect();
+    Some(json!({
+        "status": "single",
+        "observedAt": quota.observed_at,
+        "windows": windows,
     }))
-    .into_response()
 }
 
 fn window(total: Decimal, used: Decimal, resets_at: Option<SystemTime>) -> Value {

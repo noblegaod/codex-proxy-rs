@@ -204,7 +204,7 @@ function reason(row: MonitorRequest) {
 </script>
 
 <template>
-  <div class="flex h-page min-h-min! w-full min-w-0 flex-none! flex-col gap-3">
+  <div class="grid w-full min-w-0 flex-none! auto-rows-max grid-cols-1 gap-3">
     <ZPageHeader :title="t('navigation.monitor.title')" :description="t('navigation.monitor.scope')">
       <template #actions>
         <div class="flex flex-wrap items-center gap-2">
