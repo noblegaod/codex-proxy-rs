@@ -2,6 +2,17 @@ import type { UsageListRecord, UsageRecordDetail, UsageTokenDetails } from '@/ap
 import { t } from '@/i18n'
 import { formatCompactNumber, formatDuration, formatInteger, formatPercent, numberLocale } from '@/utils/format'
 
+// Sub2API probeCPRState 以 2^52 + 渠道账号编号作为相同的用户和密钥编号。热点诊断只返回 U 编号。
+export function sub2apiProbeLabel(actor: string) {
+  const match = /^U([1-9]\d*)(?: \/ K\1)?$/.exec(actor)
+  const id = Number(match?.[1])
+  if (Number.isSafeInteger(id) && id > 2 ** 52) {
+    return t('navigation.monitor.channelProbe', {
+      id: String(id - 2 ** 52),
+    })
+  }
+}
+
 // 列表与详情使用独立读模型，展示函数只依赖两者的公共字段。
 type UsageCommonRecord = UsageListRecord | UsageRecordDetail
 type UsageLatencyRecord = Pick<UsageCommonRecord, 'latencyDetails' | 'firstTokenLatencyMs' | 'latencyMs'>

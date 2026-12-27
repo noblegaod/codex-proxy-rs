@@ -6,6 +6,7 @@ import { computed, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { usageErrorReason } from '@/components/usage-records-table/errors'
+import { sub2apiProbeLabel } from '@/components/usage-records-table/presenter'
 import { useCopyText } from '@/composables/useCopyText'
 import UsageDetailModal from '../usage/components/UsageDetailModal.vue'
 import MonitorOverview from './MonitorOverview.vue'
@@ -15,7 +16,13 @@ const { t, locale } = useI18n({ useScope: 'global' })
 const router = useRouter()
 const copy = useCopyText()
 const detail = useTemplateRef('detail')
-const { requests, minutes, snapshot, loading, stale, auto, logins, unavailable, refresh } = useMonitor()
+const { requests: rawRequests, minutes, snapshot, loading, stale, auto, logins, unavailable, refresh } = useMonitor()
+const requests = computed(() => rawRequests.value.map((row) => {
+  const probe = !row.sub2apiUser && row.sub2apiUserId && sub2apiProbeLabel(actor(row))
+  return probe
+    ? { ...row, sub2apiUser: probe }
+    : row
+}))
 const tab = shallowRef('overview')
 const page = shallowRef(1)
 const pageSize = shallowRef(20)

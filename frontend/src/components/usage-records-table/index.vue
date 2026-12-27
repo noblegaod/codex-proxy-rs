@@ -7,7 +7,7 @@ import { ZTable, ZTooltip } from '@codex-proxy/ui'
 import { useI18n } from 'vue-i18n'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
-import { usageUserAgent } from './presenter'
+import { sub2apiProbeLabel, usageUserAgent } from './presenter'
 import UsageAccountCell from './UsageAccountCell.vue'
 import UsageBillingCell from './UsageBillingCell.vue'
 import UsageClientIpCell from './UsageClientIpCell.vue'
@@ -58,6 +58,7 @@ const { t } = useI18n({ useScope: 'global' })
         <ZTooltip v-if="row.sub2apiUser" :content="row.sub2apiUser" placement="top" effect="light">
           <span class="block truncate font-medium">{{ row.sub2apiUser }}</span>
         </ZTooltip>
+        <span v-else-if="sub2apiProbeLabel(row.sub2apiActor)" class="block truncate font-medium">{{ sub2apiProbeLabel(row.sub2apiActor) }}</span>
         <span class="block truncate font-mono text-z-xs text-z-text-secondary">
           {{ row.sub2apiActor }}<span v-if="row.sub2apiSession"> · S{{ row.sub2apiSession }}</span>
         </span>

@@ -63,6 +63,7 @@
       "cancelled": "已取消",
       "user": "Sub2API 用户",
       "users": "Sub2API 用户分析",
+      "channelProbe": "渠道探测 · 账号 #{id}",
       "noActor": "未关联",
       "pending": "执行中 / 排队",
       "result": "请求结果"

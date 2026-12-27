@@ -8,7 +8,7 @@ import { useI18n } from 'vue-i18n'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { usageErrorReason } from '@/components/usage-records-table/errors'
-import { usageAccountDisplay } from '@/components/usage-records-table/presenter'
+import { sub2apiProbeLabel, usageAccountDisplay } from '@/components/usage-records-table/presenter'
 import { formatLocalizedCompactNumber as formatCompactNumber, formatDuration, formatPercent, formatUsd } from '@/utils/format'
 
 const props = withDefaults(
@@ -136,6 +136,9 @@ const displayItems = computed<DiagnosticDisplayItem[]>(() =>
 const hasData = computed(() => !props.loading && displayItems.value.length > 0)
 
 function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
+  if (resultDimension.value === 'sub2apiUser')
+    return { primary: item.sub2apiUser || sub2apiProbeLabel(item.key), secondary: item.key }
+
   if (resultDimension.value === 'account')
     return usageAccountDisplay({ accountName: item.name, accountEmail: item.accountEmail, accountId: item.key })
 
@@ -211,7 +214,7 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
             size="sm"
           />
           <button v-else-if="resultDimension === 'sub2apiUser'" class="grid max-w-full cursor-pointer gap-1 text-left text-z-primary hover:underline" @click="emit('user', row.key)">
-            <span v-if="row.sub2apiUser" class="whitespace-normal wrap-anywhere font-medium">{{ row.sub2apiUser }}</span>
+            <span v-if="row.nameDisplay.primary" class="whitespace-normal wrap-anywhere font-medium">{{ row.nameDisplay.primary }}</span>
             <span class="font-mono">{{ row.key }}</span>
           </button>
           <div v-else class="inline-grid max-w-full min-w-0 gap-1">

@@ -63,6 +63,7 @@
       "cancelled": "已取消",
       "user": "Sub2API 使用者",
       "users": "Sub2API 使用者分析",
+      "channelProbe": "管道探測 · 帳號 #{id}",
       "noActor": "未關聯",
       "pending": "執行中 / 排隊",
       "result": "請求結果"

@@ -63,6 +63,7 @@
       "cancelled": "Cancelled",
       "user": "Sub2API user",
       "users": "Sub2API user activity",
+      "channelProbe": "Channel probe · Account #{id}",
       "noActor": "Unlinked",
       "pending": "In flight",
       "result": "Outcome"
