@@ -759,6 +759,9 @@ pub(crate) fn push_diagnostic_dimension_filter(
     dimension: DiagnosticDimension,
 ) {
     match dimension {
+        DiagnosticDimension::Sub2apiUser => {
+            statement.push(" and (actor.request_observation_json #>> '{request,sub2apiActor}') ~ '^U[1-9][0-9]* / K[1-9][0-9]*$'");
+        }
         DiagnosticDimension::Failure => {
             statement.push(" and mr.error_kind is not null");
         }

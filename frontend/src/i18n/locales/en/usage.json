@@ -372,7 +372,19 @@
       "clientResponse": "Client response",
       "responseStarted": "Started",
       "responseNotStarted": "Not started",
-      "responseNotRecorded": "Not recorded"
+      "responseNotRecorded": "Not recorded",
+      "routingLoop": "Request blocked due to a gateway routing loop",
+      "upstreamUnavailable": "Upstream unavailable or disconnected",
+      "accountCapacity": "Account concurrency limit reached",
+      "middlewareCapacity": "Middleware at capacity",
+      "infrastructure": "Provider infrastructure unavailable",
+      "modelMissing": "Requested model not found",
+      "denied": "Request denied by policy",
+      "authentication": "Authentication failed",
+      "unsupported": "Unsupported request",
+      "keyRate": "Key rate limit reached",
+      "keyConcurrency": "Key concurrency limit reached",
+      "budget": "Key budget exhausted"
     },
     "insights": {
       "useStatisticalObservations": "Use statistical observations"

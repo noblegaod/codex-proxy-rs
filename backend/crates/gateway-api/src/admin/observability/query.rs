@@ -227,6 +227,7 @@ impl TrendKind {
 /// 诊断聚合维度
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticDimension {
+    Sub2apiUser,
     Model,
     Account,
     ApiKey,
@@ -242,6 +243,7 @@ impl DiagnosticDimension {
         match trimmed(value) {
             None | Some("model") => Ok(Self::Model),
             Some("account") => Ok(Self::Account),
+            Some("sub2apiUser") => Ok(Self::Sub2apiUser),
             Some("apiKey" | "api_key") => Ok(Self::ApiKey),
             Some("provider") => Ok(Self::Provider),
             Some("transport") => Ok(Self::Transport),
@@ -257,6 +259,7 @@ impl DiagnosticDimension {
         match self {
             Self::Model => "model",
             Self::Account => "account",
+            Self::Sub2apiUser => "sub2apiUser",
             Self::ApiKey => "apiKey",
             Self::Provider => "provider",
             Self::Transport => "transport",
@@ -314,6 +317,7 @@ pub(crate) fn domain_diagnostic_dimension(
     dimension: DiagnosticDimension,
 ) -> domain::DiagnosticDimension {
     match dimension {
+        DiagnosticDimension::Sub2apiUser => domain::DiagnosticDimension::Sub2apiUser,
         DiagnosticDimension::Model => domain::DiagnosticDimension::Model,
         DiagnosticDimension::Account => domain::DiagnosticDimension::Account,
         DiagnosticDimension::ApiKey => domain::DiagnosticDimension::ApiKey,

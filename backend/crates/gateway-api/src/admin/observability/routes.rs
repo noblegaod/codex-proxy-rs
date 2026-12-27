@@ -42,6 +42,30 @@ where
         )
 }
 
+// 只解析 CPR 已记录的用户编号，绝不从入口密钥或上游账号猜测调用人
+async fn attach_sub2api_users<'a>(
+    service: &dyn gateway_admin::ObservabilityService,
+    rows: impl Iterator<Item = (&'a str, &'a mut Option<String>)> + Send,
+) {
+    let mut targets = BTreeMap::<i64, Vec<&mut Option<String>>>::new();
+    for (actor, label) in rows {
+        let user = actor.split(" / ").next().unwrap_or_default();
+        if let Ok(id) = user.strip_prefix('U').unwrap_or(user).parse::<i64>()
+            && id > 0
+        {
+            targets.entry(id).or_default().push(label);
+        }
+    }
+    let ids = targets.keys().copied().collect::<Vec<_>>();
+    for (id, name) in service.sub2api_users(&ids).await {
+        if let Some(labels) = targets.remove(&id) {
+            for label in labels {
+                *label = Some(name.clone());
+            }
+        }
+    }
+}
+
 async fn live_monitor<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -59,7 +83,7 @@ where
     let now = std::time::SystemTime::now();
     let since = now - std::time::Duration::from_secs(minutes * 60);
     let snapshot = state.live_requests(since);
-    let data = LiveMonitorView {
+    let mut data = LiveMonitorView {
         observed_at: DateTime::<Utc>::from(now).timestamp_millis(),
         truncated: snapshot.evicted_at.is_some_and(|at| at >= since),
         requests: snapshot
@@ -68,6 +92,13 @@ where
             .map(LiveRequestView::from)
             .collect(),
     };
+    attach_sub2api_users(
+        state.admin_services().observability(),
+        data.requests
+            .iter_mut()
+            .filter_map(|row| Some((row.sub2api_user_id.as_deref()?, &mut row.sub2api_user))),
+    )
+    .await;
     Ok((
         [(axum::http::header::CACHE_CONTROL, "no-store")],
         AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)),
@@ -152,7 +183,14 @@ where
         .usage_records(command)
         .await
         .map_err(map_service_error)?;
-    let data = usage_page_view(result, time);
+    let mut data = usage_page_view(result, time);
+    attach_sub2api_users(
+        state.admin_services().observability(),
+        data.items
+            .iter_mut()
+            .filter_map(|row| Some((row.sub2api_actor.as_deref()?, &mut row.sub2api_user))),
+    )
+    .await;
     Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
 }
 
@@ -343,14 +381,21 @@ where
         .diagnostics(range, filter, domain_diagnostic_dimension(dimension))
         .await
         .map_err(map_service_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(diagnostics_view(
-            result,
-            dimension,
-            crate::time::TimePresenter::new(state.admin_services().timezone()),
-        )),
-    ))
+    let mut data = diagnostics_view(
+        result,
+        dimension,
+        crate::time::TimePresenter::new(state.admin_services().timezone()),
+    );
+    if dimension == DiagnosticDimension::Sub2apiUser {
+        attach_sub2api_users(
+            state.admin_services().observability(),
+            data.items
+                .iter_mut()
+                .map(|row| (row.key.as_str(), &mut row.sub2api_user)),
+        )
+        .await;
+    }
+    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
 }
 
 pub(crate) async fn ops_errors<S>(

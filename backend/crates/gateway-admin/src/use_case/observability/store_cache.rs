@@ -197,6 +197,13 @@ impl CachedObservabilityStore {
 
 #[async_trait]
 impl ObservabilityStore for CachedObservabilityStore {
+    async fn sub2api_users(
+        &self,
+        ids: &[i64],
+    ) -> AdminStoreResult<std::collections::BTreeMap<i64, String>> {
+        self.inner.sub2api_users(ids).await
+    }
+
     fn query_timeout(&self) -> Duration {
         self.inner.query_timeout()
     }

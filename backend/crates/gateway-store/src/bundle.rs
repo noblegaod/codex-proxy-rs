@@ -191,6 +191,20 @@ async fn connect(
         pool.clone(),
         observability_query_budget.clone(),
     ));
+    let directory = config
+        .sub2api_directory_url()?
+        .map(|url| {
+            sqlx::postgres::PgPoolOptions::new()
+                .max_connections(2)
+                .acquire_timeout(std::time::Duration::from_secs(1))
+                .connect_lazy(&url)
+                .map_err(|_| StoreError::InvalidData {
+                    source: None,
+                    entity: "store config",
+                    message: "invalid Sub2API directory URL".to_owned(),
+                })
+        })
+        .transpose()?;
     let admin_ports = AdminStorePorts::new(
         AdminAccountStorePorts::new(
             Arc::new(postgres::PgAdminAccountStore::new(
@@ -222,7 +236,8 @@ async fn connect(
                 Some(admin_account_runtime),
                 observability_query_budget.clone(),
             )
-            .with_timezone(config.timezone),
+            .with_timezone(config.timezone)
+            .with_sub2api_directory(directory),
         ),
         Arc::new(AdminSettingsStoreAdapter {
             control_plane: postgres::PgControlPlaneRepository::new(pool.clone()),

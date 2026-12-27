@@ -1118,9 +1118,13 @@ impl<'a> AnalyticsSnapshot<'a> {
             boundaries.as_deref(),
         );
         query.push(format!(
-            " as output_bucket,{} as name from request_analytics_facts mr where ",
+            " as output_bucket,{} as name from request_analytics_facts mr ",
             aggregate::fact_dimension_sql(dimension)
         ));
+        if dimension == Some(DiagnosticDimension::Sub2apiUser) {
+            query.push("join model_requests actor on actor.id = mr.id ");
+        }
+        query.push("where ");
         if single_span {
             query
                 .push("mr.started_at >= ")
@@ -1304,6 +1308,8 @@ pub(super) fn collection_for(
     }
     if let Some(dimension) = dimension {
         required.insert(match dimension {
+            // 用户编号只存在于原始请求，不能套用 Key 维度的预聚合
+            DiagnosticDimension::Sub2apiUser => return None,
             DiagnosticDimension::Provider | DiagnosticDimension::Model => "provider_model",
             DiagnosticDimension::Account => "account",
             DiagnosticDimension::ApiKey => "key",

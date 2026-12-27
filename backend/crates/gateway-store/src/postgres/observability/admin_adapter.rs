@@ -78,10 +78,17 @@ impl PgObservabilityRepository {
 /// Admin UTC 领域模型与持久化投影之间的无格式化转换
 #[derive(Clone)]
 pub struct PgAdminObservabilityStore {
+    sub2api: Option<PgPool>,
     repository: PgObservabilityRepository,
 }
 
 impl PgAdminObservabilityStore {
+    #[must_use]
+    pub fn with_sub2api_directory(mut self, pool: Option<PgPool>) -> Self {
+        self.sub2api = pool;
+        self
+    }
+
     #[must_use]
     pub fn new(
         pool: PgPool,
@@ -89,6 +96,7 @@ impl PgAdminObservabilityStore {
         query_budget: ObservabilityQueryBudget,
     ) -> Self {
         Self {
+            sub2api: None,
             repository: PgObservabilityRepository::new(pool, account_runtime, query_budget),
         }
     }
@@ -370,6 +378,21 @@ impl PgObservabilityRepository {
 
 #[async_trait]
 impl AdminObservabilityStore for PgAdminObservabilityStore {
+    async fn sub2api_users(&self, ids: &[i64]) -> AdminStoreResult<BTreeMap<i64, String>> {
+        let Some(pool) = &self.sub2api else {
+            return Ok(BTreeMap::new());
+        };
+        let labels = sqlx::query_as::<_, (i64, String)>(
+            "select id, concat_ws(' · ', nullif(nullif(trim(username), ''), trim(email)), nullif(trim(email), ''))
+             from users where id = any($1::bigint[]) and deleted_at is null",
+        ).bind(ids).fetch_all(pool).await
+          .map_err(|source| observability_error(postgres_unavailable("lookup Sub2API users", source)))?;
+        Ok(labels
+            .into_iter()
+            .filter(|(_, label)| !label.trim().is_empty())
+            .collect())
+    }
+
     async fn diagnostic_errors(
         &self,
         target: &gateway_admin::model::diagnostics::DiagnosticTarget,

@@ -927,6 +927,49 @@ async fn usage_list_and_diagnostics_preserve_account_snapshots_by_id() {
 }
 
 #[tokio::test]
+async fn sub2api_users_group_across_keys_and_resolve_only_requested_active_profiles() {
+    let Some(database) = TestDatabase::create("sub2api_users").await else {
+        return;
+    };
+    let now = Utc::now();
+    seed_observability_facts(&database.pool, now).await.unwrap();
+    sqlx::query("update model_requests set request_observation_json =
+        jsonb_set(request_observation_json, '{request,sub2apiActor}',
+            to_jsonb(case when id='req_observe_success' then 'U42 / K7'::text else 'U42 / K8'::text end))
+        where id in ('req_observe_success','req_observe_failed')")
+        .execute(&database.pool).await.unwrap();
+    super::drain_analytics(&database.pool).await;
+    let range =
+        ObservabilityRange::new(now - TimeDelta::hours(1), now + TimeDelta::hours(1)).unwrap();
+    let page = observability_repository(&database.pool)
+        .usage_diagnostics(
+            range,
+            UsageRecordFilter::default(),
+            DiagnosticDimension::Sub2apiUser,
+            100,
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].key, "U42");
+    assert_eq!(page.items[0].request_count, 2);
+    assert_eq!(page.items[0].success_count, 1);
+    assert_eq!(page.items[0].failure_count, 1);
+    sqlx::raw_sql("create table users(id bigint primary key, username text, email text, deleted_at timestamptz);
+        insert into users values(42,'Alex','a@example.invalid',null),(43,'','b@example.invalid',null),
+        (44,'Removed','c@example.invalid',now()),(45,'Other','d@example.invalid',null)")
+        .execute(&database.pool).await.unwrap();
+    let store = admin_observability_store(&database.pool);
+    assert!(store.sub2api_users(&[42]).await.unwrap().is_empty());
+    let store = store.with_sub2api_directory(Some(database.pool.clone()));
+    let labels = store.sub2api_users(&[42, 43, 44]).await.unwrap();
+    assert_eq!(labels.len(), 2);
+    assert_eq!(labels[&42], "Alex · a@example.invalid");
+    assert_eq!(labels[&43], "b@example.invalid");
+    database.close().await;
+}
+
+#[tokio::test]
 async fn usage_search_should_ignore_request_ids_and_preserve_exact_filters() {
     let Some(database) = TestDatabase::create("usage_search_without_request_ids").await else {
         return;

@@ -152,6 +152,19 @@ impl StoreConfig {
         self.database.connection_url("database")
     }
 
+    pub(crate) fn sub2api_directory_url(&self) -> StoreResult<Option<String>> {
+        let Some(url) = optional_environment_value("CPR_SUB2API_DATABASE_URL")? else {
+            return Ok(None);
+        };
+        let connection = StoreConnectionConfig {
+            url,
+            password: optional_environment_value("CPR_SUB2API_DATABASE_PASSWORD")?
+                .unwrap_or_default(),
+        };
+        connection.validate("sub2api")?;
+        connection.connection_url("sub2api").map(Some)
+    }
+
     pub(crate) fn redis_url(&self) -> StoreResult<String> {
         self.redis.connection_url("redis")
     }

@@ -35,7 +35,7 @@
       "other": "Other",
       "unassigned": "Unassigned",
       "when": "Time / Request ID",
-      "actor": "Sub2 user / key",
+      "actor": "Sub2API user / key",
       "modelEndpoint": "Model / endpoint",
       "routed": "Routed account",
       "status": "Status / protocol",
@@ -60,7 +60,12 @@
       "failed": "Failed",
       "incomplete": "Incomplete",
       "rejected": "Rejected",
-      "cancelled": "Cancelled"
+      "cancelled": "Cancelled",
+      "user": "Sub2API user",
+      "users": "Sub2API user activity",
+      "noActor": "Unlinked",
+      "pending": "In flight",
+      "result": "Outcome"
     },
     "ops": {
       "fromSub": "Import from Sub2API",

@@ -466,6 +466,9 @@ pub(super) fn fact_dimension_sql(dimension: Option<DiagnosticDimension>) -> &'st
         Some(DiagnosticDimension::Account) => {
             "coalesce(nullif(mr.provider_account_ref,''),'unrouted')"
         }
+        Some(DiagnosticDimension::Sub2apiUser) => {
+            "split_part(actor.request_observation_json #>> '{request,sub2apiActor}', ' / ', 1)"
+        }
         Some(DiagnosticDimension::ApiKey) => "coalesce(mr.client_api_key_ref,'')",
         Some(DiagnosticDimension::Transport) => {
             "coalesce(nullif(mr.upstream_transport,''),nullif(mr.client_transport,''),'unknown')"
@@ -511,6 +514,9 @@ pub(super) fn summary_dimension_sql(
         }
         Some(DiagnosticDimension::Status) => {
             "coalesce(nullif(dimensions[2],''),dimensions[1],'')".to_owned()
+        }
+        Some(DiagnosticDimension::Sub2apiUser) => {
+            unreachable!("Sub2API users require raw requests")
         }
         Some(DiagnosticDimension::ApiKey | DiagnosticDimension::Failure) => {
             "coalesce(dimensions[1],'')".to_owned()

@@ -2,7 +2,7 @@
 import type { UsageRecordDetail } from '@/api'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { usageErrorMessage, usageErrorOrigin, usageErrorTitle } from '@/components/usage-records-table/errors'
+import { usageErrorMessage, usageErrorOrigin, usageErrorReason, usageErrorTitle } from '@/components/usage-records-table/errors'
 import { usageTransportType } from '@/components/usage-records-table/presenter'
 import { formatDuration } from '@/utils/format'
 import UsageDetailFieldGrid from './UsageDetailFieldGrid.vue'
@@ -33,7 +33,10 @@ const errorItems = computed(() => [
   },
   {
     label: t('usage.error.failureClassification'),
-    value: props.record.errorKind,
+    value: [
+      usageErrorReason(props.record.errorKind),
+      props.record.errorKind,
+    ].filter(Boolean).join(' · '),
   },
   {
     label: t('usage.error.continuationReason'),

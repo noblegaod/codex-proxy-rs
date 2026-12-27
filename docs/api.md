@@ -3695,6 +3695,8 @@ Dashboard、用量汇总与热点诊断的平均延迟只计入有延迟记录�
 
 `stage` 为 `key_queue`、`account_queue`、`running`、`rejected`、`succeeded`、`failed`、`incomplete` 或 `cancelled`。未进入执行服务的鉴权失败等不在此列表。页面把失败、未完成和执行前拒绝计入异常；平均耗时及 P95 使用已结束请求，分钟趋势与 RPM 只计入窗口内开始的请求。模型、账号分布仅计入已有对应值的请求。
 
+管理员实时监控、请求记录列表和按 Sub2API 用户聚合的诊断项可返回 `sub2apiUser`。该字段来自[只读用户目录](../deploy/README.md#显示-sub2api-用户名和邮箱)，展示当前用户名和邮箱，二者相同时只显示一次。未记录用户编号、未配置目录、用户已删除、资料为空或目录不可用时省略该字段。筛选与统计均以记录的用户编号为准
+
 ### Dashboard 趋势指标
 
 趋势摘要 `summary[]` 返回稳定的 `metric`、展示数值 `value` 和可空的 `ratio`，指标名称由前端本地化
@@ -3802,8 +3804,10 @@ Client Key 的频率、并发和费用预算限制分别为 `key_rate_limited`�
 #### 诊断维度与重试指标
 
 诊断 `dimension` 可取 `model`、`account`、
-`apiKey`、`provider`、`transport`、`failureClass`、`status`。诊断按请求量降序返回最多 100 项，
+`apiKey`、`sub2apiUser`、`provider`、`transport`、`failureClass`、`status`。诊断按请求量降序返回最多 100 项，
 同请求量按维度标识稳定排列
+
+`sub2apiUser` 仅统计有完整 Sub2API 用户和密钥编号的请求。同一用户使用不同密钥时合并统计，返回的 `key`（如 `U42`）可直接用作请求列表的 `sub2apiActor` 筛选值
 
 `requestShare` 的分母为该维度筛选后、截取前的全部请求数；`failureClass` 只在带错误类型的请求内计算占比
 `retryCount` 为额外执行尝试次数之和，`retryRate` 为发生过重试的请求数占该组请求数的比例，同一请求多次重试只计一次
@@ -3882,6 +3886,7 @@ Messages 推理强度取请求顶层 `output_config.effort` 的非空字符串�
 已恢复记录、客户端取消与调用方错误不计入，进行中不参与比例；调用方错误仅指失败终态的 4xx，不含取消请求的 499
 无有效样本时，成功率与错误率返回 `null`，趋势线保留断点
 请求健康保留各终态的独立计数，热点诊断的 `errorCount`、`errorRate` 使用相同口径，中间尝试失败不重复计入
+热点诊断另返回 `callerErrorCount`（调用方错误）、`cancelledCount`（取消）和 `incompleteCount`（未完成）。服务失败数为 `errorCount - incompleteCount`，不能把未完成重复相加
 `completionRate` 表示成功或失败终态占总请求的比例，`nonCompletionCount`、`nonCompletionRate` 表示取消与未完成的数量及其占总请求的比例
 健康时间线以 15 分钟分桶，可用性不低于 95% 且有效样本不少于 10 个时显示稳定
 没有成功且服务失败与未完成合计不少于 3 个时显示不可达，其他不足 10 个有效样本的时段显示低样本

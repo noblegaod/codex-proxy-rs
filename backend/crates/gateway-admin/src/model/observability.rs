@@ -262,6 +262,7 @@ pub struct OpsErrorQuery {
 /// 用量诊断维度
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DiagnosticDimension {
+    Sub2apiUser,
     Provider,
     Model,
     Account,
@@ -1836,6 +1837,9 @@ pub struct UsageInsight {
 /// 已完成分母计算的诊断项
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiagnosticsItem {
+    pub caller_error_count: u64,
+    pub cancelled_count: u64,
+    pub incomplete_count: u64,
     pub providers: Vec<String>,
     pub platform_icon: Option<String>,
     pub key: String,

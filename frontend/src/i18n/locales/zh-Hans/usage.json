@@ -372,7 +372,19 @@
       "clientResponse": "客户端响应",
       "responseStarted": "已开始",
       "responseNotStarted": "未开始",
-      "responseNotRecorded": "未记录"
+      "responseNotRecorded": "未记录",
+      "routingLoop": "请求在网关之间循环转发，已被拦截",
+      "upstreamUnavailable": "上游服务不可用或连接中断",
+      "accountCapacity": "账号并发已满",
+      "middlewareCapacity": "中间件处理能力已满",
+      "infrastructure": "服务商基础设施不可用",
+      "modelMissing": "找不到请求的模型",
+      "denied": "请求被访问策略拒绝",
+      "authentication": "身份验证失败，请核对凭据",
+      "unsupported": "不支持此请求",
+      "keyRate": "密钥请求频率超限",
+      "keyConcurrency": "密钥并发数超限",
+      "budget": "密钥预算已耗尽"
     },
     "insights": {
       "useStatisticalObservations": "使用统计观测"

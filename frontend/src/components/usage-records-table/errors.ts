@@ -94,13 +94,8 @@ export function usageErrorSummary(record: UsageListRecord) {
 }
 
 function usageErrorText(record: UsageListRecord): string {
-  const reason = usageErrorReason(record.errorKind) || usageErrorReason(record.errorCode)
-  if (reason)
-    return reason
-
-  // 历史限流分类也包含额度耗尽，只有记录了具体原因才能进一步区分
-  if (record.errorKind === 'rate_limited' || record.errorCode === 'rate_limited')
-    return t('usage.error.requestLimited')
+  if (record.errorKind === 'process_interrupted')
+    return gatewayErrorMessage(record.errorKind, record.errorMessage) || t('usage.error.processInterrupted')
 
   const upstreamClosed = record.websocketCloseCode != null
     || record.upstreamConnectionExitReason === 'upstream_close'
@@ -108,14 +103,32 @@ function usageErrorText(record: UsageListRecord): string {
   if (record.errorKind === 'upstream_unavailable' && upstreamClosed)
     return t('usage.error.upstreamConnectionClosed')
 
-  return gatewayErrorMessage(record.errorKind, record.errorMessage) || record.errorCode || record.errorKind
+  const reason = usageErrorReason(record.errorCode) || usageErrorReason(record.errorKind)
+  if (reason)
+    return reason
+
+  return record.errorMessage || record.errorCode || record.errorKind
     || (record.websocketCloseCode != null
       ? `WS ${record.websocketCloseCode}`
       : t('usage.error.noDetails'))
 }
 
-function usageErrorReason(code: string | null): string | undefined {
+export function usageErrorReason(code: string | null): string | undefined {
   switch (code) {
+    case 'peer_routing_loop': return t('usage.error.routingLoop')
+    case 'upstream_unavailable': return t('usage.error.upstreamUnavailable')
+    case 'account_capacity_unavailable': return t('usage.error.accountCapacity')
+    case 'middleware_capacity_unavailable': return t('usage.error.middlewareCapacity')
+    case 'provider_infrastructure_unavailable': return t('usage.error.infrastructure')
+    case 'model_not_found': return t('usage.error.modelMissing')
+    case 'policy_denied': return t('usage.error.denied')
+    case 'unauthorized': return t('usage.error.authentication')
+    case 'unsupported': return t('usage.error.unsupported')
+    case 'key_rate_limited': return t('usage.error.keyRate')
+    case 'key_concurrency_limited': return t('usage.error.keyConcurrency')
+    case 'budget_exhausted': return t('usage.error.budget')
+    case 'process_interrupted': return t('usage.error.processInterrupted')
+    case 'rate_limited': return t('usage.error.requestLimited')
     case 'no_available_provider': return t('usage.error.noAvailableProvider')
     case 'account_pool_quota_exhausted':
     case 'quota_exhausted': return t('accounts.fields.quotaExhausted')

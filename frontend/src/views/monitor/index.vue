@@ -5,6 +5,7 @@ import { Copy, RefreshCw, Settings2, ShieldCheck } from '@lucide/vue'
 import { computed, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
+import { usageErrorReason } from '@/components/usage-records-table/errors'
 import { useCopyText } from '@/composables/useCopyText'
 import UsageDetailModal from '../usage/components/UsageDetailModal.vue'
 import MonitorOverview from './MonitorOverview.vue'
@@ -67,7 +68,7 @@ const account = (row: MonitorRequest) => row.accountName || row.accountId || t('
 function actor(row: MonitorRequest) {
   return row.sub2apiUserId
     ? `U${row.sub2apiUserId} / K${row.sub2apiKeyId}`
-    : 'CPR'
+    : t('navigation.monitor.noActor')
 }
 function shortId(id: string) {
   return id.length > 10
@@ -83,7 +84,6 @@ const filters = reactive({
   user: '',
   key: '',
   account: '',
-  result: '',
 })
 type Filter = keyof typeof filters
 
@@ -95,38 +95,33 @@ function field(row: MonitorRequest, name: Filter) {
     case 'user': return row.sub2apiUserId
     case 'key': return JSON.stringify([row.keyId, row.sub2apiKeyId])
     case 'account': return row.accountId
-    case 'result': return row.stage
   }
 }
 const fields = Object.keys(filters) as Filter[]
 const facets = computed(() => fields.map((name) => {
   const options = new Map<string, string>()
-  if (name === 'result') {
-    for (const [stage, label] of Object.entries(stageLabel.value))
-      options.set(stage, label)
-  }
-  else {
-    for (const row of requests.value) {
-      const value = field(row, name)
-      if (!value || options.has(value))
-        continue
-      let label = value
-      if (name === 'key') {
-        label = row.sub2apiKeyId
-          ? `K${row.sub2apiKeyId} · ${keyName(row)}`
-          : keyName(row)
-      }
-      else if (name === 'user') {
-        label = `U${value}`
-      }
-      else if (name === 'transport') {
-        label = protocol(value)
-      }
-      else if (name === 'account') {
-        label = account(row)
-      }
-      options.set(value, label)
+  for (const row of requests.value) {
+    const value = field(row, name)
+    if (!value || options.has(value))
+      continue
+    let label = value
+    if (name === 'key') {
+      label = row.sub2apiKeyId
+        ? `K${row.sub2apiKeyId} · ${keyName(row)}`
+        : keyName(row)
     }
+    else if (name === 'user') {
+      label = row.sub2apiUser
+        ? `${row.sub2apiUser} · U${value}`
+        : `U${value}`
+    }
+    else if (name === 'transport') {
+      label = protocol(value)
+    }
+    else if (name === 'account') {
+      label = account(row)
+    }
+    options.set(value, label)
   }
   const label = {
     model: t('navigation.monitor.all_model'),
@@ -135,7 +130,6 @@ const facets = computed(() => fields.map((name) => {
     user: t('navigation.monitor.all_user'),
     key: t('navigation.monitor.all_key'),
     account: t('navigation.monitor.all_account'),
-    result: t('navigation.monitor.all_result'),
   }[name]
   return {
     name,
@@ -155,6 +149,8 @@ const matches = computed(() => {
       row.model,
       row.endpoint,
       row.errorKind,
+      usageErrorReason(row.errorKind),
+      row.sub2apiUser,
       row.status,
       actor(row),
       row.keyId,
@@ -164,8 +160,49 @@ const matches = computed(() => {
       stageLabel.value[row.stage],
     ].join(' ').toLowerCase().includes(q)))
 })
-const visible = computed(() => matches.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
+const result = shallowRef('all')
+function logGroup(row: MonitorRequest) {
+  if (isFailure(row))
+    return 'errors'
+  return isQueued(row)
+    ? 'queued'
+    : row.stage
+}
+const resultOptions = computed(() => {
+  const counts = new Map<string, number>()
+  for (const row of matches.value) {
+    const group = logGroup(row)
+    counts.set(group, (counts.get(group) ?? 0) + 1)
+  }
+  return [
+    {
+      value: 'all',
+      label: t('navigation.monitor.all_result'),
+    },
+    { value: 'succeeded', label: stageLabel.value.succeeded },
+    {
+      value: 'errors',
+      label: t('usage.filters.error'),
+    },
+    { value: 'running', label: stageLabel.value.running },
+    {
+      value: 'queued',
+      label: t('navigation.monitor.waiting'),
+    },
+    { value: 'cancelled', label: stageLabel.value.cancelled },
+  ].map(({ value, label }) => ({
+    value,
+    label: `${label} ${value === 'all'
+      ? matches.value.length
+      : counts.get(value) ?? 0}`,
+  }))
+})
+const logs = computed(() => result.value === 'all'
+  ? matches.value
+  : matches.value.filter(row => logGroup(row) === result.value))
+const visible = computed(() => logs.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
 watch([
+  result,
   search,
   filters,
   minutes,
@@ -174,11 +211,12 @@ watch([
 ], () => {
   page.value = 1
 })
-watch(() => matches.value.length, (n) => {
+watch(() => logs.value.length, (n) => {
   page.value = Math.min(page.value, Math.max(1, Math.ceil(n / pageSize.value)))
 })
 
 function reset() {
+  result.value = 'all'
   search.value = ''
   for (const name of fields)
     filters[name] = ''
@@ -186,7 +224,7 @@ function reset() {
 
 function reason(row: MonitorRequest) {
   if (row.errorKind)
-    return row.errorKind
+    return usageErrorReason(row.errorKind) ?? row.errorKind
   if (row.stage === 'running') {
     return row.attempts
       ? t('navigation.monitor.awaiting')
@@ -252,9 +290,9 @@ function reason(row: MonitorRequest) {
           <span v-if="fields.some(name => filters[name])"> · {{ fields.filter(name => filters[name]).length }}</span>
         </ZButton>
         <div v-for="f in facets" :key="f.name" class="min-w-28 flex-[1_1_115px]" :class="{ 'hidden md:block': !showFilters }">
-          <ZSelect v-model="filters[f.name]" :aria-label="f.label" :options="f.options" />
+          <ZSelect v-model="filters[f.name]" :filterable="f.name === 'user'" :aria-label="f.label" :options="f.options" />
         </div>
-        <ZButton :class="{ 'max-md:hidden!': !showFilters && !search && !fields.some(name => filters[name]) }" @click="reset">
+        <ZButton :class="{ 'max-md:hidden!': !showFilters && !search && result === 'all' && !fields.some(name => filters[name]) }" @click="reset">
           {{ t('navigation.monitor.reset') }}
         </ZButton>
       </div>
@@ -265,15 +303,18 @@ function reason(row: MonitorRequest) {
         {{ t('navigation.monitor.truncated') }}
       </p>
     </ZCard>
-    <MonitorOverview v-if="tab === 'overview' && snapshot" :rows="matches" :minutes="minutes" :now="snapshot.observedAt" />
+    <MonitorOverview v-if="tab === 'overview' && snapshot" :rows="matches" :minutes="minutes" :now="snapshot.observedAt" @user="filters.user = $event; result = 'all'; tab = 'logs'" />
     <ZCard>
       <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 class="font-semibold">
-          {{ t('navigation.monitor.logs') }} · {{ matches.length }}
+          {{ t('navigation.monitor.logs') }} · {{ logs.length }}
         </h2>
         <ZButton size="small" variant="text" @click="router.push('/usage')">
           {{ t('navigation.monitor.history') }} →
         </ZButton>
+      </div>
+      <div class="mb-3 overflow-x-auto">
+        <ZSegmented v-model="result" :options="resultOptions" :aria-label="t('navigation.monitor.result')" />
       </div>
       <div v-if="visible.length" class="overflow-x-auto">
         <table class="w-full text-left text-z-sm whitespace-nowrap tabular-nums">
@@ -299,7 +340,10 @@ function reason(row: MonitorRequest) {
                 </span>
               </td>
               <td class="px-2 py-1">
-                {{ actor(r) }}
+                <ZTooltip v-if="r.sub2apiUser" :content="r.sub2apiUser" effect="light">
+                  <span class="mr-1 inline-block max-w-52 truncate align-middle font-medium">{{ r.sub2apiUser }}</span>
+                </ZTooltip>
+                <span class="font-mono text-z-xs">{{ actor(r) }}</span>
                 <span class="ml-1 text-z-xs text-z-text-secondary">{{ keyName(r) }}</span>
               </td>
               <td class="px-2 py-1">
@@ -324,7 +368,10 @@ function reason(row: MonitorRequest) {
                 {{ duration(r) }} s
               </td>
               <td class="px-2 py-1 text-z-xs text-z-text-secondary">
-                {{ reason(r) }}
+                <ZTooltip v-if="r.errorKind && usageErrorReason(r.errorKind)" :content="r.errorKind" effect="light">
+                  <span class="text-z-error-text">{{ reason(r) }}</span>
+                </ZTooltip>
+                <span v-else>{{ reason(r) }}</span>
               </td>
             </tr>
           </tbody>
@@ -333,7 +380,7 @@ function reason(row: MonitorRequest) {
       <p v-else-if="!stale || snapshot" class="py-10 text-center text-z-sm text-z-text-secondary">
         {{ !snapshot && loading ? t('common.status.loading') : t('navigation.monitor.empty') }}
       </p>
-      <ZPagination v-if="matches.length > 10" v-model:current-page="page" v-model:page-size="pageSize" :total="matches.length" :page-sizes="[10, 20, 50]" />
+      <ZPagination v-if="logs.length > 10" v-model:current-page="page" v-model:page-size="pageSize" :total="logs.length" :page-sizes="[10, 20, 50]" />
     </ZCard>
     <UsageDetailModal ref="detail" />
   </div>

@@ -40,7 +40,11 @@ impl AnalyticsSnapshot<'_> {
             || filter.needs_observation_text()
             || matches!(
                 dimension,
-                Some(DiagnosticDimension::Failure | DiagnosticDimension::Status)
+                Some(
+                    DiagnosticDimension::Failure
+                        | DiagnosticDimension::Status
+                        | DiagnosticDimension::Sub2apiUser
+                )
             )
         {
             return Ok(());

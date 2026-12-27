@@ -35,7 +35,7 @@
       "other": "其他",
       "unassigned": "未分配",
       "when": "時間 / 請求 ID",
-      "actor": "Sub2 使用者 / 金鑰",
+      "actor": "Sub2API 使用者 / 金鑰",
       "modelEndpoint": "模型 / 端點",
       "routed": "路由帳號",
       "status": "狀態 / 傳輸",
@@ -60,7 +60,12 @@
       "failed": "失敗",
       "incomplete": "未完成",
       "rejected": "已拒絕",
-      "cancelled": "已取消"
+      "cancelled": "已取消",
+      "user": "Sub2API 使用者",
+      "users": "Sub2API 使用者分析",
+      "noActor": "未關聯",
+      "pending": "執行中 / 排隊",
+      "result": "請求結果"
     },
     "ops": {
       "fromSub": "從 Sub2API 匯入",

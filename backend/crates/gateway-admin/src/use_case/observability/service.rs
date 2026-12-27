@@ -27,6 +27,8 @@ use std::sync::Arc;
 /// API 消费的观测控制面服务
 #[async_trait]
 pub trait ObservabilityService: Send + Sync {
+    async fn sub2api_users(&self, ids: &[i64]) -> std::collections::BTreeMap<i64, String>;
+
     async fn dashboard_summary(
         &self,
         range: TimeRange,
@@ -215,6 +217,25 @@ impl DefaultObservabilityService {
 
 #[async_trait]
 impl ObservabilityService for DefaultObservabilityService {
+    async fn sub2api_users(&self, ids: &[i64]) -> std::collections::BTreeMap<i64, String> {
+        if ids.is_empty() {
+            return Default::default();
+        }
+        // 用户目录只补充展示名，目录故障不能中断 CPR 观测
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.store.sub2api_users(ids),
+        )
+        .await
+        {
+            Ok(Ok(labels)) => labels,
+            _ => {
+                tracing::warn!("Sub2API 用户目录暂不可用，仅显示用户编号");
+                Default::default()
+            }
+        }
+    }
+
     async fn export_diagnostics(
         &self,
         target: crate::model::diagnostics::DiagnosticTarget,
@@ -396,6 +417,9 @@ impl ObservabilityService for DefaultObservabilityService {
                     account_plan_type: item.account_plan_type,
                     request_count: item.request_count,
                     success_count: item.success_count,
+                    caller_error_count: item.caller_error_count,
+                    cancelled_count: item.cancelled_count,
+                    incomplete_count: item.incomplete_count,
                     error_count: health.non_success_requests(),
                     error_rate: health.error_ratio(),
                     request_share: rate_or_zero(

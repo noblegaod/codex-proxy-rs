@@ -8,6 +8,7 @@ export interface MonitorRequest {
   startedAt: number
   finishedAt: number | null
   stage: MonitorStage
+  sub2apiUser?: string
   sub2apiUserId: string | null
   sub2apiKeyId: string | null
   keyId: string

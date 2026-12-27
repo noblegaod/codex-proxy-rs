@@ -9,6 +9,7 @@ import { useChartPalette } from '@/composables/useChartPalette'
 import { isFailure, isQueued } from './useMonitor'
 
 const props = defineProps<{ rows: MonitorRequest[], now: number, minutes: number }>()
+const emit = defineEmits<{ user: [id: string] }>()
 const { t, locale } = useI18n({ useScope: 'global' })
 const { palette } = useChartPalette()
 const fmt = (n: number) => n.toLocaleString(locale.value)
@@ -70,6 +71,38 @@ const summary = computed(() => {
   ]
 })
 
+const users = computed(() => {
+  const grouped = new Map<string, { id: string, label: string, requests: number, success: number, errors: number, cancelled: number, pending: number, tokens: number }>()
+  for (const row of props.rows) {
+    const id = row.sub2apiUserId
+    if (!id)
+      continue
+    const user = grouped.get(id) ?? {
+      id,
+      label: row.sub2apiUser ?? '',
+      requests: 0,
+      success: 0,
+      errors: 0,
+      cancelled: 0,
+      pending: 0,
+      tokens: 0,
+    }
+    user.requests++
+    user.tokens += row.tokens ?? 0
+    if (row.stage === 'succeeded')
+      user.success++
+    else if (isFailure(row))
+      user.errors++
+    else if (row.stage === 'cancelled')
+      user.cancelled++
+    else
+      user.pending++
+    grouped.set(id, user)
+  }
+  return [
+    ...grouped.values(),
+  ].sort((a, b) => b.requests - a.requests)
+})
 const trend = computed<EChartsOption>(() => {
   const p = palette.value
   const since = props.now - props.minutes * 60_000
@@ -238,4 +271,44 @@ const distributions = computed(() => {
       </div>
     </ZCard>
   </div>
+  <ZCard v-if="users.length" :header="t('navigation.monitor.users')">
+    <div class="max-h-64 overflow-auto">
+      <table class="w-full text-left text-z-sm whitespace-nowrap tabular-nums">
+        <thead class="sticky top-0 bg-z-bg-container text-z-xs text-z-text-secondary">
+          <tr>
+            <th v-for="label in [t('navigation.monitor.user'), t('navigation.monitor.requests'), t('navigation.monitor.succeeded'), t('usage.health.errors'), t('navigation.monitor.cancelled'), t('navigation.monitor.pending'), 'Token']" :key="label" class="px-2 py-2 font-medium">
+              {{ label }}
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="user in users" :key="user.id" class="border-t border-z-split">
+            <td class="px-2 py-2">
+              <button class="cursor-pointer text-z-primary hover:underline" @click="emit('user', user.id)">
+                {{ user.label }} U{{ user.id }}
+              </button>
+            </td>
+            <td class="px-2">
+              {{ fmt(user.requests) }}
+            </td>
+            <td class="px-2 text-z-success-text">
+              {{ fmt(user.success) }}
+            </td>
+            <td class="px-2" :aria-label="t('usage.diagnostics.errors', { count: fmt(user.errors) })" :class="{ 'text-z-error-text': user.errors }">
+              {{ fmt(user.errors) }}
+            </td>
+            <td class="px-2">
+              {{ fmt(user.cancelled) }}
+            </td>
+            <td class="px-2">
+              {{ fmt(user.pending) }}
+            </td>
+            <td class="px-2">
+              {{ fmt(user.tokens) }}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </ZCard>
 </template>

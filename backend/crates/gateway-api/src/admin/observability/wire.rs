@@ -13,6 +13,8 @@ pub(crate) struct LiveMonitorView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LiveRequestView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sub2api_user: Option<String>,
     pub id: String,
     pub started_at: i64,
     pub finished_at: Option<i64>,
@@ -118,6 +120,8 @@ pub struct ImageBillingView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageListRecordView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sub2api_user: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sub2api_actor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -946,6 +950,11 @@ pub struct UsageCacheView {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagnosticItemView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sub2api_user: Option<String>,
+    pub caller_error_count: u64,
+    pub cancelled_count: u64,
+    pub incomplete_count: u64,
     pub providers: Vec<String>,
     pub platform_icon: Option<String>,
     pub key: String,

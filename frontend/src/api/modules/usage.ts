@@ -105,6 +105,7 @@ export interface UsageListRecord extends UsageErrorFacts {
   errorMessage: string | null
   upstreamErrorMessage: string | null
   clientApiKeyName: string | null
+  sub2apiUser?: string
   sub2apiActor?: string
   sub2apiSession?: string
   id: string
@@ -412,6 +413,10 @@ export type UsageMetricResponse<M extends keyof UsageMetricData> = {
 }[M]
 
 export interface UsageDiagnosticItem {
+  sub2apiUser?: string
+  callerErrorCount: number
+  cancelledCount: number
+  incompleteCount: number
   providers: string[]
   platformIcon: string | null
   key: string

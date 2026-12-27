@@ -7,6 +7,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
+import { usageErrorReason } from '@/components/usage-records-table/errors'
 import { usageAccountDisplay } from '@/components/usage-records-table/presenter'
 import { formatLocalizedCompactNumber as formatCompactNumber, formatDuration, formatPercent, formatUsd } from '@/utils/format'
 
@@ -21,6 +22,7 @@ const props = withDefaults(
   },
 )
 
+const emit = defineEmits<{ user: [actor: string] }>()
 const { t } = useI18n({ useScope: 'global' })
 
 type Diagnostics = Omit<Awaited<ReturnType<typeof getUsageRecordInsightsDiagnostics>>, 'analytics'>
@@ -39,6 +41,10 @@ const dimensionOptions = computed(() => ([
   {
     label: t('usage.diagnostics.key'),
     value: 'apiKey',
+  },
+  {
+    label: t('navigation.monitor.user'),
+    value: 'sub2apiUser',
   },
   {
     label: t('usage.fields.platformType'),
@@ -97,10 +103,10 @@ const diagnosticColumns = computed(() => defineTableColumns<DiagnosticDisplayIte
   },
   {
     key: 'errorCount',
-    label: t('usage.health.errors'),
+    label: t('navigation.monitor.result'),
     kind: 'numeric',
     align: 'center',
-    minWidth: 56,
+    minWidth: 116,
   },
   {
     key: 'firstTokenP95Ms',
@@ -133,6 +139,14 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
   if (resultDimension.value === 'account')
     return usageAccountDisplay({ accountName: item.name, accountEmail: item.accountEmail, accountId: item.key })
 
+  if (resultDimension.value === 'failureClass') {
+    const text = usageErrorReason(item.key)
+    return {
+      primary: text ?? item.name,
+      secondary: text ? item.key : '',
+    }
+  }
+
   const raw = item.name.trim() || t('common.values.unknown')
   const full
     = resultDimension.value === 'transport'
@@ -163,13 +177,13 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
           v-model="dimension"
           :aria-label="t('usage.diagnostics.diagnosticDimension')"
           :options="dimensionOptions"
-          class="@max-[19rem]/diagnostics:hidden @max-md/diagnostics:[&>button]:px-1"
+          class="@max-[29rem]/diagnostics:hidden @max-md/diagnostics:[&>button]:px-1"
         />
         <ZSelect
           v-model="dimension"
           :aria-label="t('usage.diagnostics.diagnosticDimension')"
           :options="dimensionOptions"
-          class="w-full @min-[19rem]/diagnostics:hidden"
+          class="w-full @min-[29rem]/diagnostics:hidden"
         />
       </div>
     </template>
@@ -196,6 +210,10 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
             show-platform-label
             size="sm"
           />
+          <button v-else-if="resultDimension === 'sub2apiUser'" class="grid max-w-full cursor-pointer gap-1 text-left text-z-primary hover:underline" @click="emit('user', row.key)">
+            <span v-if="row.sub2apiUser" class="whitespace-normal wrap-anywhere font-medium">{{ row.sub2apiUser }}</span>
+            <span class="font-mono">{{ row.key }}</span>
+          </button>
           <div v-else class="inline-grid max-w-full min-w-0 gap-1">
             <code
               class="block max-w-full truncate font-mono text-z-sm leading-none font-heavy text-z-text"
@@ -255,13 +273,13 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
         </template>
 
         <template #errorCount="{ row }">
-          <strong
-            class="font-mono font-bold tabular-nums"
-            :class="row.errorCount > 0 ? 'text-z-error-text' : 'text-z-text-quaternary'"
-            :aria-label="t('usage.diagnostics.errors', { count: formatCompactNumber(row.errorCount) })"
-          >
-            {{ formatCompactNumber(row.errorCount) }}
-          </strong>
+          <div class="grid gap-1 text-z-xs whitespace-nowrap tabular-nums">
+            <span v-if="row.successCount" class="text-z-success-text">{{ t('navigation.monitor.succeeded') }} {{ formatCompactNumber(row.successCount) }}</span>
+            <span v-if="row.callerErrorCount" class="text-z-warning-text">{{ t('usage.health.point.callerError') }} {{ formatCompactNumber(row.callerErrorCount) }}</span>
+            <span v-if="row.errorCount > row.incompleteCount" class="text-z-error-text">{{ t('usage.health.point.serviceFailed') }} {{ formatCompactNumber(row.errorCount - row.incompleteCount) }}</span>
+            <span v-if="row.incompleteCount" class="text-z-warning-text">{{ t('navigation.monitor.incomplete') }} {{ formatCompactNumber(row.incompleteCount) }}</span>
+            <span v-if="row.cancelledCount" class="text-z-text-secondary">{{ t('navigation.monitor.cancelled') }} {{ formatCompactNumber(row.cancelledCount) }}</span>
+          </div>
         </template>
 
         <template #firstTokenP95Ms="{ row }">

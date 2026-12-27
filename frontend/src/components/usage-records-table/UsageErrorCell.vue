@@ -57,11 +57,11 @@ const message = computed(() => usageErrorMessage(props.record, props.record.erro
           :aria-describedby="open ? id : undefined"
           translate="no"
         >
-          <template v-if="summary.code && summary.code !== summary.text">
-            <code class="font-mono text-z-xs text-z-text-secondary">{{ summary.code }}</code>
-            <span class="mx-1 text-z-text-secondary" aria-hidden="true">·</span>
-          </template>
           <span>{{ summary.text }}</span>
+          <template v-if="summary.code && summary.code !== summary.text">
+            <span class="mx-1 text-z-text-secondary" aria-hidden="true">·</span>
+            <code class="font-mono text-z-xs text-z-text-secondary">{{ summary.code }}</code>
+          </template>
         </button>
       </template>
       <ZScrollbar class="w-max max-w-[min(26rem,calc(100vw-2rem))]" max-height="min(18rem, 60dvh)">

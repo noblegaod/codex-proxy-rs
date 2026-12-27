@@ -546,6 +546,13 @@ pub trait UsageBillingProjector: Send + Sync {
 /// 用量、趋势、诊断与运维错误的只读能力
 #[async_trait]
 pub trait ObservabilityStore: Send + Sync {
+    async fn sub2api_users(
+        &self,
+        _ids: &[i64],
+    ) -> AdminStoreResult<std::collections::BTreeMap<i64, String>> {
+        Ok(Default::default())
+    }
+
     /// 读取实现声明的总预算，缓存等待沿用同一配置，避免外层提前截断
     fn query_timeout(&self) -> std::time::Duration;
 

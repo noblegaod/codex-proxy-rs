@@ -35,7 +35,7 @@
       "other": "其他",
       "unassigned": "未分配",
       "when": "时间 / 请求 ID",
-      "actor": "Sub2 用户 / 密钥",
+      "actor": "Sub2API 用户 / 密钥",
       "modelEndpoint": "模型 / 端点",
       "routed": "路由账号",
       "status": "状态 / 传输",
@@ -60,7 +60,12 @@
       "failed": "失败",
       "incomplete": "未完成",
       "rejected": "已拒绝",
-      "cancelled": "已取消"
+      "cancelled": "已取消",
+      "user": "Sub2API 用户",
+      "users": "Sub2API 用户分析",
+      "noActor": "未关联",
+      "pending": "执行中 / 排队",
+      "result": "请求结果"
     },
     "ops": {
       "fromSub": "从 Sub2API 导入",

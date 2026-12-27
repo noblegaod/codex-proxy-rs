@@ -372,7 +372,19 @@
       "clientResponse": "客戶端響應",
       "responseStarted": "已開始",
       "responseNotStarted": "未開始",
-      "responseNotRecorded": "未記錄"
+      "responseNotRecorded": "未記錄",
+      "routingLoop": "請求在閘道之間循環轉送，已被攔截",
+      "upstreamUnavailable": "上游服務無法使用或連線中斷",
+      "accountCapacity": "帳號並行已滿",
+      "middlewareCapacity": "中介軟體處理能力已滿",
+      "infrastructure": "服務商基礎設施無法使用",
+      "modelMissing": "找不到請求的模型",
+      "denied": "請求遭存取策略拒絕",
+      "authentication": "身分驗證失敗，請核對憑據",
+      "unsupported": "不支援此請求",
+      "keyRate": "金鑰請求頻率超限",
+      "keyConcurrency": "金鑰並行數超限",
+      "budget": "金鑰預算已用盡"
     },
     "insights": {
       "useStatisticalObservations": "使用統計觀測"

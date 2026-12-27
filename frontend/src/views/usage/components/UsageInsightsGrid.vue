@@ -14,6 +14,7 @@ defineProps<{
   cost: UsageQueryState<UsageMetricResponse<UsageCostMetric>>
 }>()
 
+const emit = defineEmits<{ user: [actor: string] }>()
 const { t } = useI18n({ useScope: 'global' })
 const diagnosticDimension = defineModel<string>('diagnosticDimension', { required: true })
 const performanceMetric = defineModel<UsagePerformanceMetric>('performanceMetric', { required: true })
@@ -36,6 +37,7 @@ const costMetric = defineModel<UsageCostMetric>('costMetric', { required: true }
       :diagnostics="diagnostics.data"
       :loading="diagnostics.loading"
       :error="diagnostics.error"
+      @user="emit('user', $event)"
     />
     <UsagePerformanceCard
       v-model="performanceMetric"

@@ -25,7 +25,24 @@ const errorLayout: ColumnLayout = {
 }
 
 function columnsWithLayout(layout: ColumnLayout) {
-  return usageRecordColumns.value.map(column => ({
+  const columns = [...usageRecordColumns.value]
+  columns.splice(1, 0, {
+    key: 'sub2apiActor',
+    label: t('navigation.monitor.actor'),
+    kind: 'custom',
+    width: 232,
+    minWidth: 140,
+    resizable: true,
+  })
+  if (layout === requestLayout) {
+    columns.unshift({
+      key: 'logicalOutcome',
+      label: t('navigation.monitor.result'),
+      kind: 'custom',
+      width: 90,
+    })
+  }
+  return columns.map(column => ({
     ...column,
     ...layout[column.key],
   }))

@@ -96,6 +96,13 @@ watch(timeRange, () => {
   refreshTimeRangeEnd()
   void loadUsageRecords()
 })
+const historyHeader = useTemplateRef<HTMLElement>('historyHeader')
+function showUserRecords(actor: string) {
+  filterField.value = 'sub2api'
+  filterValue.value = actor
+  recordView.value = 'all'
+  historyHeader.value?.scrollIntoView({ block: 'start' })
+}
 </script>
 
 <template>
@@ -134,6 +141,7 @@ watch(timeRange, () => {
       :performance="performance"
       :cost="cost"
       :diagnostics="diagnostics"
+      @user="showUserRecords"
     />
 
     <ZCard
@@ -141,7 +149,7 @@ watch(timeRange, () => {
     >
       <template #header>
         <div>
-          <h2 class="m-0 text-xl leading-[1.15] font-heavy text-z-text">
+          <h2 ref="historyHeader" class="m-0 text-xl leading-[1.15] font-heavy text-z-text">
             {{ t('usage.page.requestDetails') }}
           </h2>
           <p

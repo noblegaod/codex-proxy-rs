@@ -2,7 +2,7 @@
 import type { TableColumn } from '@codex-proxy/ui'
 
 import type { UsageListRecord } from '@/api'
-import { ZTable } from '@codex-proxy/ui'
+import { ZTable, ZTooltip } from '@codex-proxy/ui'
 
 import { useI18n } from 'vue-i18n'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
@@ -45,16 +45,33 @@ const { t } = useI18n({ useScope: 'global' })
     :loading="loading"
     :empty-text="emptyText ?? t('usage.noUsageRecords')"
   >
-    <template #clientApiKeyName="{ displayValue, row }">
+    <template #clientApiKeyName="{ displayValue }">
       <span
         class="block max-w-full truncate font-mono text-z-sm leading-none font-bold text-z-text"
       >
         {{ displayValue }}
       </span>
-      <span v-if="row.sub2apiActor" class="mt-1 block truncate font-mono text-z-xs text-z-text-secondary" :title="row.sub2apiActor">
-        Sub2 · {{ row.sub2apiActor }}
-        <span v-if="row.sub2apiSession" class="mt-1 block">S{{ row.sub2apiSession }}</span>
-      </span>
+    </template>
+
+    <template #sub2apiActor="{ row }">
+      <div v-if="row.sub2apiActor" class="min-w-0">
+        <ZTooltip v-if="row.sub2apiUser" :content="row.sub2apiUser" placement="top" effect="light">
+          <span class="block truncate font-medium">{{ row.sub2apiUser }}</span>
+        </ZTooltip>
+        <span class="block truncate font-mono text-z-xs text-z-text-secondary">
+          {{ row.sub2apiActor }}<span v-if="row.sub2apiSession"> · S{{ row.sub2apiSession }}</span>
+        </span>
+      </div>
+      <span v-else class="text-z-xs text-z-text-quaternary">{{ t('navigation.monitor.noActor') }}</span>
+    </template>
+
+    <template #logicalOutcome="{ row }">
+      <span v-if="row.logicalOutcome === 'succeeded'" class="text-z-success-text">{{ t('navigation.monitor.succeeded') }}</span>
+      <span v-else-if="row.logicalOutcome === 'cancelled'" class="text-z-text-secondary">{{ t('navigation.monitor.cancelled') }}</span>
+      <span v-else-if="row.logicalOutcome === 'running'" class="text-z-primary">{{ t('navigation.monitor.running') }}</span>
+      <span v-else-if="row.logicalOutcome === 'incomplete'" class="text-z-warning-text">{{ t('navigation.monitor.incomplete') }}</span>
+      <span v-else-if="row.logicalOutcome === 'failed'" class="text-z-error-text">{{ t('navigation.monitor.failed') }}</span>
+      <span v-else class="text-z-text-secondary">{{ row.logicalOutcome }}</span>
     </template>
 
     <template #provider="{ row }">
