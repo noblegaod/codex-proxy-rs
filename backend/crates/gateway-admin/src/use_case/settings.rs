@@ -23,6 +23,17 @@ use super::{map_store_error, publish_committed};
 /// API 消费的 Runtime settings 管理服务
 #[async_trait]
 pub trait SettingsService: Send + Sync {
+    async fn binding_kinds(&self, ids: &[String]) -> std::collections::BTreeMap<String, String>;
+    async fn session_bindings(
+        &self,
+        query: crate::model::settings::BindingQuery,
+    ) -> Result<crate::model::settings::SessionBindingPage, AdminError>;
+    async fn change_binding(
+        &self,
+        command: crate::model::settings::BindingChange,
+        context: &MutationContext,
+    ) -> Result<(), AdminError>;
+
     async fn preview_prompt_rewrite(
         &self,
         request: gateway_core::settings::prompt_rewrite::PromptRewritePreviewRequest,
@@ -154,6 +165,9 @@ fn validate_settings(command: &ReplaceRuntimeSettings) -> Result<(), AdminError>
         | "openai_request_settings.account_routing_override" => {
             AdminError::invalid("数据驻留和账号路由必须是有效的单行请求头值")
         }
+        "openai_request_settings.session_routing" => AdminError::invalid(
+            "请检查生效密钥和时限：智能入口必须属于 Sub2API 用户范围，续签间隔须短于保留期。",
+        ),
         "openai_request_settings.request_country" => {
             AdminError::invalid("请求国家必须是两位大写 ASCII 字母")
         }
@@ -171,6 +185,49 @@ fn privacy_error(error: PrivacyError) -> AdminError {
 
 #[async_trait]
 impl SettingsService for DefaultSettingsService {
+    async fn binding_kinds(&self, ids: &[String]) -> std::collections::BTreeMap<String, String> {
+        if ids.is_empty() {
+            return Default::default();
+        }
+        // 路由附注不应阻塞原有实时监控和请求列表
+        match tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            self.store.binding_kinds(ids),
+        )
+        .await
+        {
+            Ok(Ok(kinds)) => kinds,
+            _ => {
+                tracing::warn!("会话路由类型暂不可用");
+                Default::default()
+            }
+        }
+    }
+
+    async fn session_bindings(
+        &self,
+        query: crate::model::settings::BindingQuery,
+    ) -> Result<crate::model::settings::SessionBindingPage, AdminError> {
+        self.store
+            .session_bindings(query)
+            .await
+            .map_err(|e| map_store_error(e, "session bindings"))
+    }
+    async fn change_binding(
+        &self,
+        command: crate::model::settings::BindingChange,
+        context: &MutationContext,
+    ) -> Result<(), AdminError> {
+        if command.reason.trim().is_empty() || command.reason.chars().count() > 160 {
+            return Err(AdminError::invalid("请填写操作原因（最多 160 字）。"));
+        }
+        self.store.change_binding(command,context).await.map_err(|e|{
+            if e.kind()==crate::ports::store::AdminStoreErrorKind::Conflict {
+                AdminError::conflict("状态已变化、账号不可用或请求尚未结束。请刷新并检查账号和在途请求，再执行操作。")
+            }else{map_store_error(e,"session bindings")}
+        })
+    }
+
     async fn preview_privacy_policy(
         &self,
         request: gateway_core::settings::privacy::PrivacyPreviewRequest,
@@ -463,6 +520,11 @@ impl SettingsService for DefaultSettingsService {
             .replace_runtime_settings(command, context)
             .await
             .map_err(|error| {
+                if error.resource() == "smart session scope" {
+                    return AdminError::conflict(
+                        "入口仍有有效会话。请先暂停新建并等待会话到期，或核实后终止单条绑定。",
+                    );
+                }
                 if matches!(
                     error.kind(),
                     crate::ports::store::AdminStoreErrorKind::Conflict

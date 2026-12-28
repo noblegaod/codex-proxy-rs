@@ -6,8 +6,52 @@ use futures::future::BoxFuture;
 use std::{collections::BTreeSet, fmt, time::Duration};
 
 /// Provider 从原始会话锚点派生的不可逆亲和键
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ProviderSessionAffinityKey(String);
+#[derive(Clone, Eq)]
+pub struct ProviderSessionAffinityKey(String, Option<Box<SmartSessionRequest>>);
+
+/// 智能会话的可信来源，原始会话标识不出 Provider
+#[derive(Clone, PartialEq, Eq)]
+pub struct SmartSessionRequest {
+    pub client_key: ClientApiKeyId,
+    pub user: i64,
+    pub request_id: String,
+    pub dispatch: Option<(String, String)>,
+    pub compatibility: bool,
+    pub previous: Option<String>,
+    pub drain: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionBlock {
+    Frozen,
+    Terminated,
+    Expired,
+    Conflict,
+    Pending,
+    Draining,
+}
+
+// 请求上下文用于准入；跨轮次比较、别名与索引都只看稳定的会话摘要
+impl PartialEq for ProviderSessionAffinityKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+impl Ord for ProviderSessionAffinityKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.cmp(&other.0)
+    }
+}
+impl PartialOrd for ProviderSessionAffinityKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl std::hash::Hash for ProviderSessionAffinityKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
 
 impl ProviderSessionAffinityKey {
     pub fn try_new(value: impl Into<String>) -> Result<Self, ProviderStoreError> {
@@ -23,10 +67,19 @@ impl ProviderSessionAffinityKey {
                 "validate provider session affinity key",
             ));
         }
-        Ok(Self(value))
+        Ok(Self(value, None))
     }
 
     #[must_use]
+    pub fn with_smart_session(mut self, request: SmartSessionRequest) -> Self {
+        self.1 = Some(Box::new(request));
+        self
+    }
+
+    pub fn smart_session(&self) -> Option<&SmartSessionRequest> {
+        self.1.as_deref()
+    }
+
     pub fn expose_to_store(&self) -> &str {
         &self.0
     }
@@ -42,6 +95,7 @@ impl fmt::Debug for ProviderSessionAffinityKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderSessionBinding {
     account_id: ProviderAccountId,
+    pub blocked: Option<SessionBlock>,
     revision: String,
     identity: Option<ProviderSessionAffinityKey>,
 }
@@ -59,6 +113,7 @@ impl ProviderSessionBinding {
         }
         Ok(Self {
             account_id,
+            blocked: None,
             revision,
             identity: None,
         })
@@ -190,6 +245,14 @@ pub trait ProviderSessionAffinityPort: Send + Sync {
     ) -> BoxFuture<'a, Result<Option<ProviderSessionBinding>, ProviderStoreError>>;
 
     /// 读取本 Client Key 和 Provider 的下一轮位置，不推进游标
+    /// 仅影响新根和首次独立兼容请求，已有归属不得因此换号
+    fn paused_accounts<'a>(
+        &'a self,
+        _windows: &'a [(ProviderAccountId, Option<u64>, Option<u64>)],
+    ) -> BoxFuture<'a, Result<BTreeSet<ProviderAccountId>, ProviderStoreError>> {
+        Box::pin(async { Ok(BTreeSet::new()) })
+    }
+
     fn round_robin_cursor<'a>(
         &'a self,
         provider: &'a ProviderKind,

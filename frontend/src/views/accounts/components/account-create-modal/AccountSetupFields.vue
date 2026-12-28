@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { AccountCreateForm } from './accountCreate'
 import type { AccountGroupRef } from '@/api'
+import { ZCheckbox } from '@codex-proxy/ui'
 import { LayoutGrid } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -61,6 +62,12 @@ const name = computed({
         size="large"
       />
     </fieldset>
+    <div v-if="source === 'openai' || source === 'bundle'" class="rounded-z bg-z-fill-quaternary px-4 py-3">
+      <ZCheckbox v-model="form.quickLink" :disabled="disabled" :label="t('accounts.quickLink.setup')" />
+      <p class="mt-1 text-z-xs text-z-text-secondary">
+        {{ t('accounts.quickLink.hint') }} {{ t('accounts.quickLink.limit') }}
+      </p>
+    </div>
     <AccountSettingsFields
       v-model:name="name"
       v-model:notes="form.notes"

@@ -37,6 +37,8 @@ pub struct OpenAiRequestHeaders {
     thread_id: Option<String>,
     client_request_id: Option<String>,
     sub2api_user_id: Option<i64>,
+    sub2api_dispatch_id: Option<String>,
+    sub2api_payload_hash: Option<String>,
     sub2api_key_id: Option<i64>,
 
     passthrough_headers: Vec<Value>,
@@ -56,6 +58,12 @@ impl OpenAiRequestHeaders {
             thread_id: header_string(headers, "thread-id"),
             client_request_id: header_string(headers, "x-client-request-id"),
             sub2api_user_id: relay_id(headers, "x-sub2api-user-id"),
+            sub2api_payload_hash: None,
+            sub2api_dispatch_id: header_string(headers, "x-sub2api-dispatch-id").filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 128
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            }),
             sub2api_key_id: relay_id(headers, "x-sub2api-key-id"),
             passthrough_headers: passthrough_headers(headers),
         }
@@ -112,6 +120,14 @@ impl OpenAiRequestHeaders {
         );
         if let (Some(user), Some(key)) = (self.sub2api_user_id, self.sub2api_key_id) {
             context.insert("sub2api_user_id".into(), Value::from(user));
+            if let Some(hash) = &self.sub2api_payload_hash {
+                insert_protocol_context(
+                    &mut context,
+                    "sub2api_dispatch_id",
+                    self.sub2api_dispatch_id.as_ref(),
+                );
+                context.insert("sub2api_payload_hash".into(), Value::from(hash.clone()));
+            }
             context.insert("sub2api_key_id".into(), Value::from(key));
         }
         self.insert_passthrough_headers(&mut context);
@@ -191,6 +207,15 @@ pub(super) fn decode_request_inner(
     let Value::Object(object) = value else {
         return Err(RequestDecodeError::ExpectedObject);
     };
+    // 只在可信中继 HTTP 请求上关联分发；WS 握手号不能被连接上所有轮次复用
+    if request_headers.sub2api_dispatch_id.is_some() && request_headers.sub2api_user_id.is_some() {
+        use base64::Engine as _;
+        use sha2::{Digest, Sha256};
+        let mut relay = request_headers.clone();
+        relay.sub2api_payload_hash =
+            Some(base64::engine::general_purpose::STANDARD.encode(Sha256::digest(body)));
+        return decode_request_object(object, &relay, RequestDecodeSource::Http);
+    }
     decode_request_object(object, request_headers, RequestDecodeSource::Http)
 }
 

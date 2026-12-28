@@ -104,12 +104,22 @@ impl CredentialSelectionInput<'_> {
         {
             return false;
         }
-        if settings.mode == SessionRoutingMode::Sub2apiUser {
+        let smart = self
+            .session_affinity_key
+            .and_then(ProviderSessionAffinityKey::smart_session);
+        if smart.is_some_and(|r| r.drain || r.previous.is_some()) {
+            return false;
+        }
+        if settings.mode == SessionRoutingMode::Sub2apiUser && smart.is_none_or(|r| r.compatibility)
+        {
             return self
                 .session_affinity_observation
                 .is_some_and(|s| !s.follow_only());
         }
-        if settings.creation_minutes == 0 {
+        let creation_minutes = settings
+            .smart_for(self.attempt.client_api_key_ref())
+            .map_or(settings.creation_minutes, |s| s.creation_minutes);
+        if creation_minutes == 0 {
             return false;
         }
         let Some(session) = self
@@ -126,7 +136,7 @@ impl CredentialSelectionInput<'_> {
         let created = SystemTime::UNIX_EPOCH + Duration::new(seconds, nanos);
         SystemTime::now()
             .duration_since(created)
-            .is_ok_and(|age| age <= Duration::from_secs(u64::from(settings.creation_minutes) * 60))
+            .is_ok_and(|age| age <= Duration::from_secs(u64::from(creation_minutes) * 60))
     }
 
     fn locked_identity(
@@ -1003,6 +1013,19 @@ impl CodexCredentialSelector {
                 AccountAffinity::Preferred
             });
         }
+        let smart = binding_key.and_then(ProviderSessionAffinityKey::smart_session);
+        if let Some(scope) = smart {
+            policy = policy
+                .with_smart_strategy()
+                .with_migrate_session_on_account_loss(false);
+            if !scope.compatibility
+                && let Some(settings) = request.routing.and_then(|r| r.smart_for(&scope.client_key))
+            {
+                policy = policy.with_session_affinity_ttl(Duration::from_secs(
+                    u64::from(settings.idle_hours) * 3600,
+                ));
+            }
+        }
         let affinity_mode = policy.account_affinity();
         if follow_only && !locked {
             // 关闭普通账号排队不能放开后代线程换号，沿用队列时间设置并保留有界人数
@@ -1120,10 +1143,16 @@ impl CodexCredentialSelector {
                             });
                         }
                     }
+                    None if smart.is_some_and(|r| r.drain) => {
+                        return Err(CredentialSelectionError::SessionRouting {
+                            code: "session_admission_paused",
+                            message: "当前入口已暂停新建会话。请切回已有会话，或联系管理员恢复分配。",
+                        });
+                    }
                     None if observed_locked || !request.can_create_locked_route() => {
                         return Err(CredentialSelectionError::SessionRouting {
                             code: "session_route_missing",
-                            message: "未找到有效绑定。请从主对话发起新请求，带上必要上下文，不要沿用旧响应 ID。",
+                            message: "未找到原账号绑定。请切回原主对话；如已过期，请新建空白对话，仅提供必要背景，不要沿用旧响应 ID。",
                         });
                     }
                     None => {}
@@ -1467,6 +1496,43 @@ impl CodexCredentialSelector {
                     }
                 })
                 .collect::<Vec<_>>();
+            if smart.is_some() && binding.is_none() {
+                use gateway_core::account::QuotaResetPeriod;
+                let windows = candidates
+                    .iter()
+                    .map(|c| {
+                        let remaining = |period| {
+                            c.signals
+                                .quota_reset_windows
+                                .as_deref()
+                                .unwrap_or_default()
+                                .iter()
+                                .filter(|w| w.period == period)
+                                .filter_map(|w| w.remaining_rank)
+                                .min()
+                        };
+                        (
+                            c.account.id().clone(),
+                            remaining(QuotaResetPeriod::FiveHour),
+                            remaining(QuotaResetPeriod::Weekly),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let paused = tokio::time::timeout(
+                    SESSION_AFFINITY_TIMEOUT,
+                    self.session_affinity.paused_accounts(&windows),
+                )
+                .await
+                .map_err(binding_store_error)?
+                .map_err(binding_store_error)?;
+                candidates.retain(|c| !paused.contains(c.account.id()));
+                if candidates.is_empty() && !paused.is_empty() {
+                    return Err(CredentialSelectionError::SessionRouting {
+                        code: "session_assignment_paused",
+                        message: "可用账号已暂停新分配，请稍后重试，或联系管理员检查账号池。",
+                    });
+                }
+            }
             if let Some(projection) = projection.as_ref() {
                 let Some(current) = candidates.pop() else {
                     if let Some(key) = projection_key.as_ref() {
@@ -1978,13 +2044,44 @@ impl CodexCredentialSelector {
         &self,
         key: &ProviderSessionAffinityKey,
     ) -> Result<Option<ProviderSessionBinding>, CredentialSelectionError> {
-        tokio::time::timeout(
+        use gateway_core::provider_ports::SessionBlock;
+        let binding = tokio::time::timeout(
             SESSION_AFFINITY_TIMEOUT,
             self.session_affinity.load(&self.provider_kind, key),
         )
         .await
         .map_err(binding_store_error)?
-        .map_err(binding_store_error)
+        .map_err(binding_store_error)?;
+        if let Some(block) = binding.as_ref().and_then(|b| b.blocked) {
+            let (code, message) = match block {
+                SessionBlock::Frozen => (
+                    "session_frozen",
+                    "原会话已冻结。请联系管理员恢复，或新建对话。",
+                ),
+                SessionBlock::Expired => (
+                    "session_expired",
+                    "原会话已过期，请新建空白对话并提供必要背景。",
+                ),
+                SessionBlock::Terminated => (
+                    "session_terminated",
+                    "原会话绑定已终止，请新建对话，不要继续使用旧响应。",
+                ),
+                SessionBlock::Conflict => (
+                    "session_owner_conflict",
+                    "回复与当前对话归属不一致，请切回原会话；无法恢复时请新建对话。",
+                ),
+                SessionBlock::Pending => (
+                    "session_pending",
+                    "首轮请求尚未确认，请先查看请求记录，避免重复提交；长时间无结果请联系管理员。",
+                ),
+                SessionBlock::Draining => (
+                    "session_admission_paused",
+                    "当前入口暂停新建绑定，请切回已有会话或联系管理员。",
+                ),
+            };
+            return Err(CredentialSelectionError::SessionRouting { code, message });
+        }
+        Ok(binding)
     }
 
     async fn admit_selected_account(
@@ -2058,6 +2155,18 @@ impl CodexCredentialSelector {
                 source,
             ))
         });
+        if admission
+            .session()
+            .is_some_and(|c| c.key.smart_session().is_some())
+            && result.as_ref().is_err_and(|e| {
+                e.kind() == gateway_core::provider_ports::ProviderStoreErrorKind::Conflict
+            })
+        {
+            return Err(CredentialSelectionError::SessionRouting {
+                code: "session_dispatch_conflict",
+                message: "该请求已提交或内容与原请求不符。请先查看请求记录，不要重复发送；结果不明请联系管理员。",
+            });
+        }
         if admission.session().is_some() {
             result.map_err(binding_store_error)
         } else {

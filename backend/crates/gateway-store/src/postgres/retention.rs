@@ -116,6 +116,14 @@ impl RetentionStore for PgRetentionRepository {
             .execute(&mut *transaction)
             .await
             .map_err(|source| unavailable("set retention lock timeout", source))?;
+        if matches!(target, RetentionTarget::ModelRequests) {
+            // 失效标记保留到用量清理窗口以外，并覆盖最长的新会话建档窗口
+            sqlx::query("delete from smart_session_bindings where root in (
+                select root from smart_session_bindings where expires_at < least($1, now()-interval '1 day')
+                order by expires_at limit $2 for update skip locked)")
+                .bind(cutoff).bind(i64::from(limit.get())).execute(&mut *transaction)
+                .await.map_err(|source|unavailable("purge expired smart sessions",source))?;
+        }
         let oldest: Option<DateTime<Utc>> = sqlx::query_scalar(oldest_sql)
             .fetch_optional(&mut *transaction)
             .await

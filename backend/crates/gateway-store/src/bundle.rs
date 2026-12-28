@@ -165,10 +165,13 @@ async fn connect(
     ));
     let provider_session_affinity: Arc<
         dyn gateway_core::provider_ports::ProviderSessionAffinityPort,
-    > = Arc::new(redis::RedisProviderSessionAffinityRepository::new(
-        redis_connection.clone(),
-        REDIS_NAMESPACE,
-    )?);
+    > = Arc::new(
+        redis::RedisProviderSessionAffinityRepository::new(
+            redis_connection.clone(),
+            REDIS_NAMESPACE,
+        )?
+        .with_smart_sessions(pool.clone()),
+    );
     let credential_state = Arc::new(redis::RedisCredentialStateRepository::new(
         redis_connection.clone(),
         REDIS_NAMESPACE,

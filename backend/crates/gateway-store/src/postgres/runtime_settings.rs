@@ -407,6 +407,30 @@ pub(crate) async fn update_runtime_settings_in_transaction(
     update: &RuntimeSettingsUpdate,
 ) -> StoreResult<(Revision, RuntimeSettings)> {
     let previous = load_runtime_settings_in_transaction(transaction).await?;
+    if let Some(prior) = previous
+        .values
+        .openai_request_settings
+        .session_routing
+        .as_ref()
+        .and_then(|r| r.smart_session.as_ref())
+    {
+        let next = update
+            .values
+            .openai_request_settings
+            .session_routing
+            .as_ref()
+            .and_then(|r| r.smart_session.as_ref());
+        let removed = prior
+            .client_key_ids
+            .iter()
+            .filter(|id| next.is_none_or(|s| !s.client_key_ids.contains(id)))
+            .collect::<Vec<_>>();
+        if !removed.is_empty() && sqlx::query_scalar::<_,bool>(
+            "select exists(select 1 from smart_session_bindings where client_key_id=any($1) and state<>'terminated' and expires_at>now())")
+            .bind(removed).fetch_one(&mut **transaction).await.map_err(|e|postgres_unavailable("check active smart bindings",e))? {
+            return Err(StoreError::Conflict{entity:"smart session scope",id:"active".to_owned(),kind:crate::ConflictKind::InvalidTransition,source:None});
+        }
+    }
     let retained = previous
         .request_profiles
         .keys()

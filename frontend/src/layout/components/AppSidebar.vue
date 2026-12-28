@@ -12,6 +12,7 @@ import {
   FolderTree,
   KeyRound,
   LayoutDashboard,
+  Link2,
   LogOut,
   Moon,
   Network,
@@ -90,6 +91,11 @@ const navItems = computed<NavigationItem[]>(() => [
     index: '/monitor',
     label: t('navigation.monitor.title'),
     icon: Activity,
+  },
+  {
+    index: '/session-bindings',
+    label: t('navigation.bindings.title'),
+    icon: Link2,
   },
   {
     index: '/accounts',

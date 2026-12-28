@@ -289,3 +289,90 @@ impl RuntimeSettingsValues {
         Ok(())
     }
 }
+
+#[derive(Debug, Clone, Copy, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BindingAction {
+    Pause,
+    Resume,
+    Freeze,
+    Unfreeze,
+    Terminate,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BindingChange {
+    pub action: BindingAction,
+    pub target: String,
+    pub revision: String,
+    pub reason: String,
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BindingQuery {
+    pub user_id: Option<i64>,
+    pub account_id: Option<String>,
+    pub key_id: Option<String>,
+    pub root: Option<String>,
+    pub page: Option<u32>,
+    pub view: Option<BindingView>,
+}
+
+#[derive(Debug, Clone, Copy, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BindingView {
+    Sessions,
+    Users,
+    Accounts,
+    Issues,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionBindingRow {
+    pub root: Option<String>,
+    pub revision: String,
+    pub user_id: Option<String>,
+    pub user: Option<String>,
+    pub account_id: Option<String>,
+    pub account_name: Option<String>,
+    pub key_name: Option<String>,
+    pub proxy: Option<String>,
+    pub status: String,
+    pub frozen: bool,
+    pub paused: bool,
+    pub automatic: bool,
+    pub compatibility: bool,
+    pub sessions: i64,
+    pub requests: i64,
+    pub tokens: i64,
+    pub errors: i64,
+    pub users: i64,
+    pub accounts: i64,
+    pub branches: i64,
+    pub running: i64,
+    pub created_at: Option<DateTime<Utc>>,
+    pub last_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionBindingPage {
+    pub items: Vec<SessionBindingRow>,
+    pub total: i64,
+    pub recent: Vec<SessionRequestRow>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRequestRow {
+    pub request_id: String,
+    pub started_at: DateTime<Utc>,
+    pub kind: String,
+    pub outcome: String,
+    pub error_kind: Option<String>,
+    pub tokens: Option<i64>,
+    pub actor: Option<String>,
+}

@@ -31,6 +31,36 @@ pub(crate) struct CodexSessionAffinity {
 }
 
 impl CodexSessionAffinity {
+    pub(crate) fn for_smart_session(
+        request: &CodexResponsesRequest,
+        mut scope: gateway_core::provider_ports::SmartSessionRequest,
+    ) -> Option<Self> {
+        let explicit = non_empty(request.client_account_session_id.as_deref());
+        let previous = scope.previous.as_deref();
+        scope.compatibility = explicit.is_none() && previous.is_none();
+        let mut affinity = session_affinity(
+            if scope.compatibility {
+                "sub2api-independent"
+            } else {
+                "sub2api-dialogue"
+            },
+            &format!("{}\0{}", scope.user, explicit.unwrap_or_default()),
+            explicit,
+            &scope.client_key,
+        )?;
+        if explicit.is_none()
+            && let Some(saved) = previous
+        {
+            affinity.key = ProviderSessionAffinityKey::try_new(saved).ok()?;
+            affinity.key_hash = short_key_hash(&affinity.key);
+        }
+        affinity.key = affinity.key.with_smart_session(scope);
+        Some(affinity.with_follow_only(
+            request.client_account_follow_only
+                || non_empty(request.parent_thread_id.as_deref()).is_some(),
+        ))
+    }
+
     // 只更换账号路由键；线程、轮次、会话 ID 与跟随约束仍使用客户端的原始值。
     pub(crate) fn for_sub2api_user(
         request: &CodexResponsesRequest,

@@ -81,6 +81,12 @@ export function previewPromptRewrite(rule: PromptRewriteRule, text: string, opti
 }
 
 export interface SessionRouting {
+  smartSession?: {
+    clientKeyIds: string[]
+    idleHours: number
+    creationMinutes: number
+    admission: 'open' | 'drain'
+  }
   mode: 'key' | 'session' | 'locked' | 'sub2api_user'
   clientKeyIds: string[]
   creationMinutes: number

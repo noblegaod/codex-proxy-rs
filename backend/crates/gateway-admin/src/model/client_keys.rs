@@ -527,3 +527,36 @@ pub struct ClientKeyMutation {
     pub record: Option<ClientKeyRecord>,
     pub id: ClientApiKeyId,
 }
+
+/// 管理员确认的账号专用入口，不含上游凭据
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickLink {
+    pub account_id: String,
+    pub name: String,
+    pub group_id: String,
+    pub group_name: String,
+    pub key_id: String,
+    pub key_name: String,
+    pub group_created: bool,
+    pub key_created: bool,
+    pub routing_ready: bool,
+    pub enabled: bool,
+    pub concurrency: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+/// 仅通过限时接入码交给中继，预览不返回明文
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayLink {
+    pub account_id: String,
+    pub name: String,
+    pub group_name: String,
+    pub key_id: String,
+    pub concurrency: Option<i64>,
+    pub fingerprint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_key: Option<String>,
+}

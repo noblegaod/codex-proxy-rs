@@ -5,13 +5,16 @@ import { useTableColumns, ZCard, ZConfirmDialog, ZIconButton, ZPageHeader, ZPagi
 
 import { CalendarClock, ChevronRight } from '@lucide/vue'
 import { useElementSize } from '@vueuse/core'
-import { computed, shallowRef, useTemplateRef } from 'vue'
+import { computed, onMounted, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
+import { getAccountDetail } from '@/api'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import AccountGroupMarks from '@/components/AccountGroupMarks.vue'
 import LastUsedAtCell from '@/components/LastUsedAtCell.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { useAccountGroupCatalog } from '@/composables/useAccountGroupCatalog'
+import { useAsyncAction } from '@/composables/useAsyncAction'
 import { accountIdentityLabel } from '@/utils/accountIdentity'
 import AccountConcurrencyModal from './components/account-concurrency-modal/index.vue'
 import AccountConnectionTestModal from './components/account-connection-test-modal/index.vue'
@@ -97,6 +100,19 @@ const {
   handlePageSizeChange,
   handleSortChange,
 } = useAccountsQuery()
+
+const route = useRoute()
+const openSourceAccount = useAsyncAction()
+onMounted(async () => {
+  const accountId = route.query.cpr_account_id
+  if (typeof accountId !== 'string' || !accountId)
+    return
+  const result = await openSourceAccount.run(() => getAccountDetail({ accountId }))
+  if (result?.account.provider === 'openai') {
+    searchQuery.value = result.account.name
+    createModal.value?.link(result.account)
+  }
+})
 
 const {
   groups,
@@ -316,6 +332,7 @@ const {
                 :refreshing="refreshingAccountIds.has(row.id)"
                 :testing="connectionTest?.testingAccountId === row.id"
                 :toggling-scheduling="togglingSchedulingAccountIds.has(row.id)"
+                @link="createModal?.link($event)"
                 @edit="editingAccount = $event"
                 @delete="requestDeleteAccount"
                 @download-model-catalog="handleDownloadModelCatalog"

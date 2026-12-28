@@ -754,7 +754,65 @@ fn continuation_replay_error(reason: &'static str, send_state: UpstreamSendState
     .with_diagnostic(ProviderDiagnostic::new(
         "previous response is unavailable in the selected upstream scope; client replay is required",
     ))
-    .with_client_visible_upstream_response(continuation_replay_response(Vec::new()))
+    .with_client_visible_upstream_response(continuation_error_response(
+        reqwest::StatusCode::BAD_REQUEST, &ClientVisibleUpstreamError::previous_response_not_found(), Vec::new()))
+}
+
+// 锁定会话不得向客户端投影会触发自动重放的 previous_response_not_found
+// 仅替换未交付的错误，保留原始发送状态、失败分类和运维诊断
+pub(super) fn locked_session_error(mut error: ProviderError) -> ProviderError {
+    let (status, kind, code, message) = match error.kind() {
+        ProviderErrorKind::QuotaExhausted | ProviderErrorKind::AccountPoolQuotaExhausted => (
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            "rate_limit_error",
+            "session_quota_exhausted",
+            "原账号额度不足。请等待额度恢复后继续，或新建空白对话；仍不可用请联系管理员。",
+        ),
+        ProviderErrorKind::ConcurrencyQueueFull
+        | ProviderErrorKind::ConcurrencyQueueTimeout
+        | ProviderErrorKind::AccountCapacityUnavailable
+        | ProviderErrorKind::UpstreamCapacityUnavailable => (
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            "server_error",
+            "session_busy",
+            "原账号暂时繁忙，请稍后在原会话重试，无需新建对话。",
+        ),
+        ProviderErrorKind::ProviderInfrastructureUnavailable
+            if error.send_state() == UpstreamSendState::NotSent =>
+        {
+            (
+                reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                "server_error",
+                "session_lookup_unavailable",
+                "会话路由暂时不可用。请稍后在原会话重试；持续失败请联系管理员。",
+            )
+        }
+        _ if error.continuation_failure() == Some(ContinuationFailure::HistoryUnavailable)
+            || error
+                .client_visible_upstream_error()
+                .and_then(|detail| detail.code())
+                == Some("previous_response_not_found") =>
+        {
+            (
+                reqwest::StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "session_history_unavailable",
+                "原会话上下文无法恢复，请新建空白对话，仅提供必要背景，不要重发旧对话或工具结果。",
+            )
+        }
+        _ => return error,
+    };
+    let detail =
+        ClientVisibleUpstreamError::new(message, Some(code.to_owned()), Some(kind.to_owned()));
+    let events = error.take_atomic_client_events();
+    let mut headers = Vec::new();
+    error.extend_client_retry_headers(&mut headers, &events);
+    error
+        .with_retry_prohibited()
+        .with_client_visible_upstream_response(continuation_error_response(
+            status, &detail, headers,
+        ))
+        .with_client_visible_upstream_error(detail)
 }
 
 /// 原生历史恢复由客户端携带完整输入创建新链；容量失败先交给 Core 决定是否迁移账号
@@ -763,7 +821,15 @@ pub(super) fn continuation_recovery_error(
     mut error: ProviderError,
     request: &CodexResponsesRequest,
     replay_boundary: ReplayBoundary,
+    locked: bool,
 ) -> ProviderError {
+    if locked {
+        return if replay_boundary.permits_provider_proof() {
+            locked_session_error(error)
+        } else {
+            error.with_retry_prohibited()
+        };
+    }
     if request.previous_response_id().is_none()
         || !error.replay_is_safe()
         || error.send_state() == UpstreamSendState::Ambiguous
@@ -815,20 +881,25 @@ pub(super) fn continuation_recovery_error(
         .with_client_visible_upstream_error(
             ClientVisibleUpstreamError::previous_response_not_found(),
         )
-        .with_client_visible_upstream_response(continuation_replay_response(headers))
+        .with_client_visible_upstream_response(continuation_error_response(
+            reqwest::StatusCode::BAD_REQUEST,
+            &ClientVisibleUpstreamError::previous_response_not_found(),
+            headers,
+        ))
 }
 
-fn continuation_replay_response(
+fn continuation_error_response(
+    status: reqwest::StatusCode,
+    detail: &ClientVisibleUpstreamError,
     headers: Vec<ProviderResponseHeader>,
 ) -> ClientVisibleUpstreamResponse {
-    let detail = ClientVisibleUpstreamError::previous_response_not_found();
     let body = json!({"error": {
         "message": detail.message(),
         "code": detail.code(),
         "type": detail.error_type(),
     }});
     ClientVisibleUpstreamResponse::new(
-        reqwest::StatusCode::BAD_REQUEST.as_u16(),
+        status.as_u16(),
         Some(b"application/json".to_vec()),
         Bytes::from(body.to_string()),
     )

@@ -280,7 +280,7 @@ async fn save_test(
             .validate()
             .map_err(|source| invalid().with_source(source))?;
     }
-    sqlx::query("update outbound_proxies set last_test_at = now(), last_test_success = $2, last_test_latency_ms = $3,
+    sqlx::query("update outbound_proxies set last_test_at = now(), consecutive_test_failures = case when $2 then 0 else least(consecutive_test_failures+1,2) end, last_test_success = $2, last_test_latency_ms = $3,
         last_test_ip = $4, last_test_ipv4 = $5, last_test_ipv6 = $6, last_test_message = $7,
         last_location_detection_json = $8, detected_location_json = $9 where id = $1")
         .bind(&current.id).bind(result.success).bind(i64::try_from(result.latency_ms).map_err(|source| invalid().with_source(source))?)
@@ -821,6 +821,7 @@ impl ProxyStore for PgProxyRepository {
              auto_location = coalesce($5, auto_location), enabled = coalesce($6, enabled), max_websocket_connections = coalesce($7, max_websocket_connections),
              detected_location_json = case when ($4 is not null and $4 <> proxy_url) or ($5 is not null and $5 <> auto_location) then null else detected_location_json end,
              last_location_detection_json = case when ($4 is not null and $4 <> proxy_url) or ($5 is not null and $5 <> auto_location) then '{\"status\":\"notRequested\"}'::jsonb else last_location_detection_json end,
+             consecutive_test_failures = case when $4 is not null and $4 <> proxy_url then 0 else consecutive_test_failures end,
              last_test_at = case when $4 is not null and $4 <> proxy_url then null else last_test_at end,
              last_test_success = case when $4 is not null and $4 <> proxy_url then null else last_test_success end,
              last_test_latency_ms = case when $4 is not null and $4 <> proxy_url then null else last_test_latency_ms end,

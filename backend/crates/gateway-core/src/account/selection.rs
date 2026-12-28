@@ -133,6 +133,12 @@ impl AccountSelectionPolicy {
     }
 
     #[must_use]
+    pub const fn with_smart_strategy(mut self) -> Self {
+        self.strategy = RotationStrategy::Smart;
+        self
+    }
+
+    #[must_use]
     pub const fn with_account_affinity(mut self, affinity: AccountAffinity) -> Self {
         self.account_affinity = affinity;
         self

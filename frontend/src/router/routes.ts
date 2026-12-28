@@ -38,6 +38,11 @@ export const routes: RouteRecordRaw[] = [
         component: () => import('@/views/monitor/index.vue'),
       },
       {
+        path: 'session-bindings',
+        name: 'session-bindings',
+        component: () => import('@/views/session-bindings/index.vue'),
+      },
+      {
         path: 'accounts',
         name: 'accounts',
         component: () => import('@/views/accounts/index.vue'),

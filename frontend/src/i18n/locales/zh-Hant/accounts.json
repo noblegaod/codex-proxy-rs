@@ -1,5 +1,27 @@
 {
   "accounts": {
+    "quickLink": {
+      "entry": "快速接入 Sub2API",
+      "setup": "同步建立同名群組和 API 金鑰",
+      "hint": "僅處理 OpenAI 帳號。保留原群組，沿用專用入口，不修改共用群組。",
+      "prepare": "建立或沿用專用入口",
+      "group": "帳號群組",
+      "key": "入口金鑰",
+      "reuse": "已沿用",
+      "created": "已建立",
+      "waiting": "等待匯入完成，關閉後可從帳號選單繼續。",
+      "skipped": "部分帳號匯入失敗或不屬於 OpenAI，請查看匯入工作。",
+      "disabled": "帳號已停用，請先在帳號管理確認並啟用排程。",
+      "routing": "請在路由設定的「Sub2API 使用者」勾選此入口，儲存後重新檢查。",
+      "open": "前往 Sub2API 綁定",
+      "copy": "複製接入碼",
+      "codeHint": "接入碼 5 分鐘內可用一次。若未自動接收，請在 Sub2API 帳號監控貼上接入碼。",
+      "error": "專用入口未完成。不需重複匯入，請檢查群組與金鑰。",
+      "connected": "已連結 Sub2API 管道",
+      "view": "查看監控",
+      "limit": "新金鑰僅授權本帳號群組，預設不限額。",
+      "popup": "無法開啟視窗，請複製接入碼到帳號監控。"
+    },
     "schedule": {
       "duty": {
         "onDuty": "排班 · 在班",

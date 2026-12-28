@@ -448,6 +448,12 @@ async fn new_key_joins_active_routing_without_selecting_older_keys() {
         renewal_minutes: 5,
         queue_minutes: 0,
         adopt_existing: false,
+        smart_session: Some(gateway_core::settings::SmartSessionSettings {
+            client_key_ids: vec![command(1).id.as_str().to_owned()],
+            creation_minutes: 10,
+            idle_hours: 720,
+            admission: gateway_core::settings::SmartSessionAdmission::Open,
+        }),
         require_installation: true,
     };
     sqlx::query("update runtime_settings set openai_request_settings_json = jsonb_set(openai_request_settings_json, '{sessionRouting}', $1::jsonb) where id = 1")
@@ -470,6 +476,9 @@ async fn new_key_joins_active_routing_without_selecting_older_keys() {
     .unwrap();
     assert!(fresh);
     let settings = after.settings.openai_request_settings();
+    let pilot = settings.routing_for(&command(1).id).unwrap();
+    assert!(pilot.smart_for(&command(1).id).is_some());
+    assert!(pilot.smart_for(&command(3).id).is_none());
     assert!(settings.routing_for(&command(2).id).is_none());
     for n in [1, 3, 4] {
         let selected = settings.routing_for(&command(n).id).unwrap();

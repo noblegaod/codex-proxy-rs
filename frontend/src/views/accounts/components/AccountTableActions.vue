@@ -3,7 +3,7 @@ import type { Account } from '@/api'
 
 import { ZIconButton, ZMenuItem } from '@codex-proxy/ui'
 
-import { Download, KeyRound, Pencil, Power, RefreshCw, RotateCcw, Trash2, Wifi } from '@lucide/vue'
+import { Download, KeyRound, Link2, Pencil, Power, RefreshCw, RotateCcw, Trash2, Wifi } from '@lucide/vue'
 
 import { useI18n } from 'vue-i18n'
 import RowActionMenu from '@/components/RowActionMenu.vue'
@@ -19,6 +19,7 @@ defineProps<{
 }>()
 
 const emit = defineEmits<{
+  link: [account: Account]
   edit: [account: Account]
   delete: [account: Account]
   recover: [accountId: string]
@@ -55,6 +56,12 @@ const { t } = useI18n({ useScope: 'global' })
     </ZIconButton>
 
     <RowActionMenu :label="t('accounts.actions.moreActions')" menu-class="w-40 p-1.5">
+      <ZMenuItem v-if="account.provider === 'openai'" :disabled="deleting || togglingScheduling" @click.stop="emit('link', account)">
+        <template #icon>
+          <Link2 class="size-3.5 text-z-primary" />
+        </template>
+        {{ t('accounts.quickLink.entry') }}
+      </ZMenuItem>
       <ZMenuItem
         :loading="testing"
         :disabled="testing"

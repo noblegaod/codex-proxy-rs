@@ -157,6 +157,7 @@ const matches = computed(() => {
       row.endpoint,
       row.errorKind,
       usageErrorReason(row.errorKind),
+      row.bindingKind && t(`navigation.bindings.${row.bindingKind}`),
       row.sub2apiUser,
       row.status,
       actor(row),
@@ -350,6 +351,7 @@ function reason(row: MonitorRequest) {
                 <ZTooltip v-if="r.sub2apiUser" :content="r.sub2apiUser" effect="light">
                   <span class="mr-1 inline-block max-w-52 truncate align-middle font-medium">{{ r.sub2apiUser }}</span>
                 </ZTooltip>
+                <span v-if="r.bindingKind" class="mr-1 text-z-xs text-z-primary">{{ t(`navigation.bindings.${r.bindingKind}`) }}</span>
                 <span class="font-mono text-z-xs">{{ actor(r) }}</span>
                 <span class="ml-1 text-z-xs text-z-text-secondary">{{ keyName(r) }}</span>
               </td>

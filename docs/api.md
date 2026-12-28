@@ -1114,7 +1114,7 @@ OpenAI 选号阶段确认本次可选账号全部额度耗尽时，HTTP 返回 `
 HTTP/SSE 配置无法承接 WS 请求的混合原因，不按整个账号池额度耗尽处理；
 仍有其他可用 Provider 或可安全恢复的续写时，网关先按现有路由规则尝试恢复
 
-带 `previous_response_id` 的 OpenAI 原生续写仍绑定原账号。若该账号明确拒绝请求且额度已耗尽，
+带 `previous_response_id` 的 OpenAI 原生续写仍绑定原账号。以下完整历史重试规则不适用于「完全黏性」和「Sub2API 用户」锁定的入口，锁定入口按[历史会话保护](#历史会话保护)处理。其他入口若原账号明确拒绝请求且额度已耗尽，
 并且请求可安全重放、尚无语义输出且未提交下游，网关隔离该账号，对客户端返回 HTTP `400`
 （WebSocket 为 `status: 400`）及 `previous_response_not_found`。
 支持该恢复协议的客户端应去掉 `previous_response_id`、携带完整历史重试，由正常调度选择可用账号；
@@ -1125,7 +1125,7 @@ HTTP/SSE 配置无法承接 WS 请求的混合原因，不按整个账号池额�
 
 `GET /v1/usage` 使用同一数据面入口认证，默认传入 `Authorization: Bearer <Client Key>`；
 启用入口认证插件时可查询其映射 Key 的额度。不接受会话 Cookie、管理 API Key 或查询参数。
-只返回当前 Key 的日与周额度，不包含明文 Key、账号资料或其他 Key 的数据。查询本身不执行模型推理、扣费或占用推理并发/RPM，
+默认只返回当前 Key 的日与周额度，不包含明文 Key、账号资料或其他 Key 的数据。查询本身不执行模型推理、扣费或占用推理并发/RPM，
 不更新最近使用时间或开启预算窗口；额度耗尽后仍可查询。已配置的入口认证和 request 中间件仍按授权执行
 
 成功响应直接返回以下 JSON，不使用管理接口信封，所有响应带 `Cache-Control: no-store`：
@@ -1146,6 +1146,12 @@ HTTP/SSE 配置无法承接 WS 请求的混合原因，不按整个账号池额�
 
 缺失、非法、已禁用或已删除的 Key 返回 OpenAI 风格 `401` 错误；未知查询参数返回 `400 invalid_usage_query`，
 读取账本失败返回 `503 usage_unavailable`，不会用零余额掩盖故障
+
+#### Sub2API 专用渠道的请求关联
+
+内网 Sub2API 的后台任务可用专用 Client Key 调用 `GET /v1/usage`，设置 `X-Sub2API-Route-Ids` 为逗号分隔的 `网关请求号:用户编号:用户密钥编号`，每批 1–64 项。请求号取自每轮 HTTP 响应的 `X-Gateway-Request-Id`，不是上游 `X-Request-Id`。不能用连接标识替代。此头与额度查询分开发送。
+
+只有启用 `sub2api_user` 的入口 Key 可以查询。按当前认证 Key、请求号和已记录的用户/密钥编号联合过滤已结束的 OpenAI 请求，忽略未匹配项。返回 `routes` 数组，含请求号、主体编号、最终账号引用、发送状态、结果、状态码、尝试总数和已保留的前序尝试摘要，不返回账号邮箱、凭据或请求正文。未启用时返回 403；格式无效返回 400；观测服务不可用返回 503。旧版仅返回额度时，调用方必须视为未关联，不能从当前账号绑定反推历史路由。
 
 ### CPR 互联只读协议
 
@@ -2616,6 +2622,7 @@ HTTP 返回 `403` 和 `image_generation_disabled`，WebSocket 每个 `response.c
 | `GET` | `/api/admin/client-keys` | `cursor`、`limit`、`search`、`sortBy`、`sortDirection` | 游标分页查询 |
 | `GET` | `/api/admin/client-keys/options` | `groupId`、`cursor`、`limit` | 分页查询密钥选择项，可按绑定的账号分组筛选 |
 | `POST` | `/api/admin/client-keys/create` | 创建字段 | 创建带账号范围的 Client Key |
+| `POST` | `/api/admin/client-keys/quick-link` | `{ accountId, issueCode? }` | 为 OpenAI 账号创建或复用专用分组和入口密钥，按需签发 Sub2API 接入码 |
 | `GET` | `/api/admin/client-keys/reveal` | `id` | 显式读取完整明文 Key |
 | `POST` | `/api/admin/client-keys/update` | 更新字段 | 原子更新名称、分组范围和限额 |
 | `POST` | `/api/admin/client-keys/batch-update` | `ids` 和至少一个更新字段 | 原子更新 1 至 1000 个不同密钥，返回 `{ updated, configRevision }` |
@@ -2628,6 +2635,16 @@ HTTP 返回 `403` 和 `image_generation_disabled`，WebSocket 每个 `response.c
 | `POST` | `/api/admin/client-keys/enable` | `{ id }` | 启用 |
 | `POST` | `/api/admin/client-keys/disable` | `{ id }` | 禁用 |
 | `POST` | `/api/admin/client-keys/delete` | `{ id }` | 删除 |
+
+### Sub2API 快捷接入
+
+管理员先以 `accountId` 准备入口。分组、成员、密钥和新密钥的路由范围在同一事务提交。返回账号、分组和密钥的编号与名称，以及 `groupCreated`、`keyCreated`、`enabled`、`routingReady` 和 `concurrency`，不返回明文密钥。已有专用入口按实际授权关系复用，多个候选或同名资源冲突时返回冲突原因
+
+再次提交并设置 `issueCode: true` 时，账号须已启用且原入口在「Sub2API 用户」生效范围内。返回的 `code` 有效期为 5 分钟，同一密钥重新签发会使旧码失效。接入码相当于一次领取密钥的授权，不得放入 URL 或日志
+
+Sub2API 完整管理员调用 `POST /api/v1/admin/accounts/cpr-link`，提交 `{ code, apply: false }` 预览。确认时提交 `{ code, apply: true, existing_id, group_ids, sync_concurrency }`，`existing_id` 使用预览的 `channel_id`（新建为 0），`group_ids` 只追加，`sync_concurrency` 默认关闭。匹配依据是内网地址和密钥指纹，不按名称覆盖
+
+Sub2API 后端通过内网调用 `POST /api/sub2api/redeem`，以接入码作为 Bearer 凭据。`{ consume: false }` 仅返回账号、分组、密钥编号、并发和指纹；`{ consume: true }` 重新核对授权并原子消费接入码，向后端返回 `clientKey`。若领取后保存失败，先核对渠道再重新签发
 
 ### 密钥选择项
 
@@ -3168,6 +3185,38 @@ Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，优先�
 - 有效期复用全局 `sessionAffinityTtlHours`。`renewalMinutes` 为 0–43200，0 每次准入续期，大于等于有效期则不续期。轮次别名沿用原生生命周期。`queueMinutes` 为 0–60，0 沿用全局账号排队时限，仍受队列容量、请求截止时间和取消信号约束。
 
 中继身份缺失（`sub2api_identity_required`）、续写用户不符（`sub2api_continuation_mismatch`）、完全黏性缺少会话 ID（`session_id_required`）、标识冲突（`session_identity_conflict`）、无有效绑定（`session_route_missing`）、旧绑定尚未接管（`session_adoption_required`）、原账号不可用（`session_migration_blocked`）或出站身份不匹配（`session_outbound_identity_mismatch`）均不应自动换号重放。
+
+#### 历史会话保护
+
+「完全黏性」和「Sub2API 用户」使用原有绑定核对账号与出站身份，不为已锁定的续写自动换号、删除上一条响应 ID 或要求客户端重放整段历史。Sub2API 经 WebSocket 转 HTTP 时，保留能确认归属的 `previous_response_id` 和本轮增量
+
+- 普通「Sub2API 用户」模式复用入口和用户的有效绑定，不要求普通聊天额外登记会话 ID。明确的续写、子线程和工具结果不能新建账号绑定
+- 绑定缺失或过期时，无会话或线程标识、无旧响应引用、仅包含纯文字消息的历史，只允许在当前入口恰好授权一个账号时继续。多账号入口即使临时只有一个账号在线，也不能按此规则重新分配。该例外同样适用于智能会话的无标识兼容入口，不覆盖暂停新建、冻结或已知归属冲突
+- `session_route_missing`、`session_history_unverified` 或 `session_owner_conflict`：切回原主会话和原入口。无法恢复时新建空白对话，只提供必要背景，不要重发旧工具结果。上游已确认上下文丢失（`session_history_unavailable`）时直接新建空白对话
+- `session_busy` 或 `session_lookup_unavailable`：稍后在原会话重试，持续失败请联系管理员。`session_quota_exhausted`：等待额度恢复或新建对话。同一入口按用户绑定时，新建对话不保证换号
+
+#### Sub2API 智能会话试点
+
+在 `openaiRequestSettings.sessionRouting` 内可选设置 `smartSession`，只适用于 `mode=sub2api_user`。省略时仍按用户绑定。试点示例（将示例 ID 换成已授权的专用入口记录编号）：
+
+```json
+{
+  "clientKeyIds": ["key_0000000000000000000000000000000a"],
+  "admission": "open",
+  "idleHours": 720,
+  "creationMinutes": 10
+}
+```
+
+- `clientKeyIds` 是外层生效密钥的非空子集；新 Key 自动加入外层，不自动加入试点。存在未过期且未终止的绑定时不可移出试点。选用独立入口，不直接切换在用的用户渠道
+- `open` 允许新根；`drain` 暂停新根及新别名。空闲保留 1–720 小时，续签间隔沿用外层且小于保留期。显式新根要在 `creationMinutes`（0–1440 分钟）的 UUIDv7 窗口内，0 禁止显式新根。使用 `drain` 才能同时停建无 ID 的兼容绑定
+- 同一专用入口内按用户和根对话锁定账号，Sub2API 用户密钥变化仍需重新验权。只对新分配使用智能评分，已知续写和合法分支沿用原归属。无明确会话 ID 的独立输入使用隔离的用户级兼容绑定和全局亲和时长，历史或工具结果无法证明来源时返回 `session_history_unverified`。渠道探测不进入业务绑定表
+- 内网 Sub2API 覆盖 `X-Sub2API-Dispatch-Id`，HTTP 请求内保持稳定，WS 桥接追加轮次；CPR 不向上游转发该头。已登记的同一分发不能作为另一个请求再次准入（`session_dispatch_conflict`）。独立重新提交、未提供可信编号或历史记录已清理时，不提供跨请求去重保证。计费仍由 Sub2API 管理
+- 入口停建、冻结、终止、过期、归属不符及结果待核对分别为 `session_admission_paused`、`session_frozen`、`session_terminated`、`session_expired`、`session_owner_conflict`、`session_pending`。请按提示切回原会话、新建对话或联系管理员。待核对的请求先查记录，不自动重发
+
+管理端 `GET /api/admin/session-bindings` 支持 `view=sessions|users|accounts|issues`，可用 `userId`、`accountId`、`keyId`、`root` 筛选，`page` 从 1 起，每页 50 项。返回 `items`、`total` 和 `recent`。按完整不透明 `root` 查详情可获得最近 50 条准入记录。请求列表和实时监控的 `bindingKind` 仅在匹配到记录时返回，取值为 `new`、`reuse`、`branch`、`compatibility`
+
+管理端 `POST /api/admin/session-bindings/change` 传入 `{ action, target, revision, reason }`，使用列表返回的版本字符串和 1–160 字的原因。`pause` / `resume` 的目标为账号 ID；`freeze` / `unfreeze` / `terminate` 的目标为根绑定完整引用，分支同步受影响。操作与审计同一事务提交。版本冲突、恢复条件不符或终止时请求未排空会拒绝写入。操作不会迁移旧对话
 
 ### 请求解压上限
 

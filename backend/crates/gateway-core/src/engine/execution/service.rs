@@ -548,6 +548,23 @@ impl DefaultExecutionService {
             }
             let continuation = match request.metadata.previous_response_id.as_ref() {
                 Some(previous) => {
+                    let locked = matches!(&request.operation, Operation::Generate(generate)
+                        if generate.protocol_payload().protocol() == gateway_protocol::openai::OPENAI_PROTOCOL)
+                        && request.client.snapshot.settings().openai_request_settings()
+                            .routing_for(request.client.policy.key_id()).is_some_and(|s| s.mode.locks_account());
+                    let ownership_error = |message| {
+                        if locked {
+                            GatewayError::new(GatewayErrorKind::InvalidRequest,
+                                "原回复不属于当前入口或原账号已不在授权范围。请切回原会话，无法恢复时请新建空白对话或联系管理员。")
+                                .with_client_code("session_owner_conflict")
+                        } else {
+                            GatewayError::new(GatewayErrorKind::PolicyDenied, message)
+                        }
+                    };
+                    let lookup_unavailable = || GatewayError::new(
+                        GatewayErrorKind::ProviderInfrastructureUnavailable,
+                        "暂时无法查询原会话归属，请稍后在原会话重试；持续失败请联系管理员。",
+                    ).with_client_code("session_lookup_unavailable");
                     let resolve = self
                         .continuation
                         .resolve(request.client.policy.key_id(), previous)
@@ -560,27 +577,30 @@ impl DefaultExecutionService {
                             Err(error)
                                 if error.kind() == NativeContinuationStoreErrorKind::Unavailable =>
                             {
+                                if locked {
+                                    return Err(lookup_unavailable().with_source(error));
+                                }
                                 tracing::debug!(request_id = request_id.as_str(), %error, "Continuation affinity 查询失败，退化为外部续接");
                                 None
                             }
                             Err(error)
                                 if error.kind() == NativeContinuationStoreErrorKind::OwnershipMismatch =>
                             {
-                                return Err(GatewayError::new(GatewayErrorKind::PolicyDenied, "Continuation does not belong to this client API key."));
+                                return Err(ownership_error("Continuation does not belong to this client API key."));
                             }
                             Err(error) => {
                                 tracing::warn!(request_id = request_id.as_str(), %error, "Continuation affinity 记录无效，已拒绝续接");
                                 return Err(GatewayError::new(GatewayErrorKind::Internal, "Continuation state is invalid."));
                             }
                         },
-                        _ = timeout => None,
+                        _ = timeout => if locked { return Err(lookup_unavailable()); } else { None },
                     };
                     Some(match pin {
                         Some(pin) if !pin.matches_client(request.client.policy.key_id()) => {
-                            return Err(GatewayError::new(GatewayErrorKind::PolicyDenied, "Continuation does not belong to this client API key."));
+                            return Err(ownership_error("Continuation does not belong to this client API key."));
                         }
                         Some(pin) if !authorization.account_scope.allows(pin.account()) => {
-                            return Err(GatewayError::new(GatewayErrorKind::PolicyDenied, "Continuation account is outside the client account scope."));
+                            return Err(ownership_error("Continuation account is outside the client account scope."));
                         }
                         Some(pin) => ContinuationBinding::Pinned(pin),
                         None => ContinuationBinding::External(previous.clone()),

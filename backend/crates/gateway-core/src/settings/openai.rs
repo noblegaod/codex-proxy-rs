@@ -16,6 +16,22 @@ impl SessionRoutingMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SmartSessionAdmission {
+    Open,
+    Drain,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SmartSessionSettings {
+    pub client_key_ids: Vec<String>,
+    pub admission: SmartSessionAdmission,
+    pub idle_hours: u32,
+    pub creation_minutes: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionRouting {
@@ -25,10 +41,19 @@ pub struct SessionRouting {
     pub renewal_minutes: u32,
     pub queue_minutes: u32,
     pub adopt_existing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smart_session: Option<SmartSessionSettings>,
     pub require_installation: bool,
 }
 
 impl SessionRouting {
+    pub fn smart_for(&self, key: &crate::policy::ClientApiKeyId) -> Option<&SmartSessionSettings> {
+        self.smart_session.as_ref().filter(|s| {
+            self.mode == SessionRoutingMode::Sub2apiUser
+                && s.client_key_ids.iter().any(|id| id == key.as_str())
+        })
+    }
+
     pub fn validate_key_scope(&self) -> Result<(), &'static str> {
         if self.client_key_ids.is_empty()
             || self.client_key_ids.len() > 200
@@ -39,6 +64,18 @@ impl SessionRouting {
             })
         {
             return Err("会话黏性需选择 1 至 200 个有效密钥，请在路由配置中调整");
+        }
+        if let Some(s) = &self.smart_session
+            && (self.mode != SessionRoutingMode::Sub2apiUser
+                || s.client_key_ids.is_empty()
+                || s.client_key_ids
+                    .iter()
+                    .any(|id| !self.client_key_ids.contains(id))
+                || !(1..=720).contains(&s.idle_hours)
+                || s.creation_minutes > 1440
+                || self.renewal_minutes >= s.idle_hours * 60)
+        {
+            return Err("智能会话仅适用于已选的 Sub2API 入口；请检查保留期、续签间隔和新会话窗口");
         }
         Ok(())
     }

@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import type { AccountGroupRef, AccountImportTask } from '@/api'
+import type { Account, AccountGroupRef, AccountImportTask } from '@/api'
 import type { AccountImportMode } from '@/providers/accounts'
 import { ZButton, ZCheckbox, ZDialog, ZForm, ZIconButton, ZSegmented } from '@codex-proxy/ui'
 import { Copy, LayoutGrid, Settings2 } from '@lucide/vue'
-import { computed, useId, useTemplateRef, watch } from 'vue'
+import { computed, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useCopyText } from '@/composables/useCopyText'
 import { providerAccounts } from '@/providers/accounts'
@@ -11,6 +11,7 @@ import { providerIcon } from '@/providers/catalog'
 import { dialogBusyProps } from '@/utils/dialog'
 import { useAccountSettingsFormRules } from '../../composables/useAccountSettingsFormRules'
 import AccountIdentityCard from '../AccountIdentityCard.vue'
+import QuickLinkDialog from '../QuickLinkDialog.vue'
 import { accountCreateProvider } from './accountCreate'
 import AccountImportFields from './AccountImportFields.vue'
 import AccountOAuthFields from './AccountOAuthFields.vue'
@@ -26,7 +27,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   importTaskCreated: [task: AccountImportTask, reveal?: boolean]
 }>()
-
+const link = shallowRef<{ ids: string[], tasks: string[], account?: Account }>()
 const { t } = useI18n({ useScope: 'global' })
 const {
   showCreateModal: open,
@@ -45,10 +46,18 @@ const {
   clearCreate,
 } = useAccountOnboarding({
   reload: props.reload,
+  onLink: (ids, tasks) => { link.value = { ids, tasks } },
   onImportTaskCreated: (task, reveal) => emit('importTaskCreated', task, reveal),
 })
 
 defineExpose({
+  link: (account: Account) => {
+    link.value = {
+      account,
+      ids: [account.id],
+      tasks: [],
+    }
+  },
   open: openCreateAccount,
   openOpenAI,
   openMigration,
@@ -225,4 +234,5 @@ async function continueToImport() {
       </ZButton>
     </template>
   </ZDialog>
+  <QuickLinkDialog v-if="link" v-bind="link" @close="link = undefined" @changed="void props.reload()" />
 </template>

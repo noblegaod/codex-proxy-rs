@@ -105,6 +105,7 @@ export interface UsageListRecord extends UsageErrorFacts {
   errorMessage: string | null
   upstreamErrorMessage: string | null
   clientApiKeyName: string | null
+  bindingKind?: string
   sub2apiUser?: string
   sub2apiActor?: string
   sub2apiSession?: string

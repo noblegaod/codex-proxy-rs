@@ -2,9 +2,9 @@
 import type { Account, AccountGroupRef } from '@/api'
 import type { AccountConnectionForm } from '@/providers/accounts'
 import { ZButton, ZDialog, ZForm } from '@codex-proxy/ui'
-import { computed, reactive, shallowRef, useTemplateRef } from 'vue'
+import { computed, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { updateAccount } from '@/api'
+import { getSessionBindings, updateAccount } from '@/api'
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { notification as ZNotification } from '@/plugins/notification'
 import { providerAccounts } from '@/providers/accounts'
@@ -44,6 +44,27 @@ const draft = reactive({
   proxyMode: 'preserve',
   proxyId: '',
   selectedGroupIds: props.account.groups.map(group => group.id),
+})
+const impact = shallowRef('')
+watch(() => draft.proxyMode !== 'preserve' && props.account.provider === 'openai'
+  && (draft.proxyMode === 'deployment'
+    ? !!props.account.outboundProxyId
+    : draft.proxyId !== props.account.outboundProxyId), async (changed, _, onCleanup) => {
+  impact.value = ''
+  if (!changed)
+    return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  try {
+    const { items } = await getSessionBindings({ view: 'accounts', accountId: props.account.id, page: 1 }, { signal: controller.signal, silent: true })
+    const row = items[0]
+    if (!controller.signal.aborted && row?.sessions)
+      impact.value = t('navigation.bindings.proxyImpact', { sessions: row.sessions, users: row.users })
+  }
+  catch {
+    if (!controller.signal.aborted)
+      impact.value = t('navigation.bindings.impactUnknown')
+  }
 })
 const connectionComponent = computed(() => {
   const editor = providerAccounts(props.account.provider)?.connectionEditor
@@ -143,6 +164,9 @@ async function requestSave() {
           />
         </template>
       </AccountSettingsFields>
+      <p v-if="impact" role="status" class="mt-2 text-z-sm text-z-warning-text">
+        {{ impact }}
+      </p>
     </ZForm>
 
     <template #footer>

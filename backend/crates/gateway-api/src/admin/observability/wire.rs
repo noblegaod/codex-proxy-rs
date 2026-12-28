@@ -14,6 +14,8 @@ pub(crate) struct LiveMonitorView {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LiveRequestView {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sub2api_user: Option<String>,
     pub id: String,
     pub started_at: i64,
@@ -120,6 +122,8 @@ pub struct ImageBillingView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageListRecordView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding_kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sub2api_user: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

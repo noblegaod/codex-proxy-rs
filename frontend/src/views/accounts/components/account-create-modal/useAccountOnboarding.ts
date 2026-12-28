@@ -14,15 +14,16 @@ import { useAccountAuthorization } from './useAccountAuthorization'
 
 export function useAccountOnboarding(options: {
   reload: () => Promise<unknown>
+  onLink: (ids: string[], tasks: string[]) => void
   onImportTaskCreated: (task: AccountImportTask, reveal?: boolean) => void
 }) {
   const createModalOpen = shallowRef(false)
   const reauthorizingAccount = shallowRef<Account | null>(null)
   const creatingAccountAction = useAsyncAction()
   const createForm = ref(emptyAccountCreateForm())
-  const authorization = useAccountAuthorization(() => finishCreate(reauthorizingAccount.value
+  const authorization = useAccountAuthorization(id => finishCreate(reauthorizingAccount.value
     ? t('accounts.onboarding.reauthorized')
-    : t('accounts.onboarding.accountAdded')))
+    : t('accounts.onboarding.accountAdded'), [id]))
   let submissionIds: string[] = []
   watch(createForm, () => {
     submissionIds = []
@@ -89,7 +90,7 @@ export function useAccountOnboarding(options: {
             return
           }
         }
-        await finishCreate(t('accounts.onboarding.accountAdded'))
+        await finishCreate(t('accounts.onboarding.accountAdded'), accountIds)
         return
       }
       if (mode === 'api_key') {
@@ -104,13 +105,13 @@ export function useAccountOnboarding(options: {
           if (!target || target.hostname === location.hostname || target.hostname === URL.parse(`https://${source}`)?.hostname)
             throw new Error(t('navigation.ops.loop'))
         }
-        await importAccounts({
+        const { accountIds } = await importAccounts({
           provider: id,
           settings,
           outboundProxyId,
           data: document,
         })
-        await finishCreate(t('accounts.onboarding.apiKeyAccountAdded'))
+        await finishCreate(t('accounts.onboarding.apiKeyAccountAdded'), accountIds)
         return
       }
       const documents = form.source?.kind === 'bundle'
@@ -127,6 +128,7 @@ export function useAccountOnboarding(options: {
         outboundProxyId,
       })))
       // 同一输入重试时复用每批标识，恢复丢失响应或部分提交，不重复执行 RT 交换
+      const linkedTasks: string[] = []
       const ids = submissionIds
       for (const [index, items] of batches.entries()) {
         const task = await createAccountImportTask({ submissionId: ids[index] ??= generateRequestId(), items })
@@ -134,8 +136,12 @@ export function useAccountOnboarding(options: {
         const finished = index === batches.length - 1
         if (finished)
           showCreateModal.value = false
-        options.onImportTaskCreated(task, finished)
+        if (form.quickLink)
+          linkedTasks.push(task.taskId)
+        options.onImportTaskCreated(task, finished && !form.quickLink)
       }
+      if (linkedTasks.length)
+        options.onLink([], linkedTasks)
       ZNotification.success({
         message: submitted > 1
           ? t('accounts.onboarding.importTasksCreated', { submitted })
@@ -239,7 +245,9 @@ export function useAccountOnboarding(options: {
     void handleAuthorizeOAuth()
   }
 
-  async function finishCreate(message: string) {
+  async function finishCreate(message: string, ids: string[]) {
+    if (!reauthorizingAccount.value && createForm.value.quickLink && ids.length)
+      options.onLink(ids, [])
     showCreateModal.value = false
     ZNotification.success({ message })
     await options.reload()
@@ -250,6 +258,7 @@ export function useAccountOnboarding(options: {
       return
     createForm.value = {
       ...createForm.value,
+      quickLink: false,
       mode: createForm.value.source?.kind === 'bundle'
         ? 'json'
         : providerAccounts(accountCreateProvider(createForm.value))?.modes[0] ?? 'json',

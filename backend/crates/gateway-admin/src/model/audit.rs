@@ -10,6 +10,7 @@ pub enum MutationAuditOperation {
     ModelPricingSync,
     ModelPricingUpdate,
     RuntimeSettingsReplace,
+    SessionBindingChange,
     AdminApiKeyChanged { exists: bool },
     AccountGroupCreate,
     AccountGroupUpdate,
@@ -39,6 +40,7 @@ pub enum MutationAuditOperation {
     ClientApiKeyUpdateBudgetLimits,
     ClientApiKeyBatchUpdate,
     ClientApiKeyCreate,
+    Sub2apiQuickLink,
     ClientApiKeyUpdate,
     ClientApiKeyEnabled { enabled: bool },
     ClientApiKeyDelete,
@@ -64,6 +66,7 @@ impl MutationAuditOperation {
         match self {
             Self::ModelPricingSync => ("pricing.sync", "model_pricing"),
             Self::ModelPricingUpdate => ("pricing.update", "model_pricing"),
+            Self::SessionBindingChange => ("session_binding.change", "session_binding"),
             Self::RuntimeSettingsReplace => ("settings.replace", "runtime_settings"),
             Self::AdminApiKeyChanged { exists } => (
                 if exists {
@@ -102,6 +105,7 @@ impl MutationAuditOperation {
             Self::PluginSourceCredentialDelete => ("delete", "plugin_source_credential"),
             Self::ClientApiKeyUpdateBudgetLimits => ("update_budget_limits", "client_api_key"),
             Self::ClientApiKeyBatchUpdate => ("batch_update", "client_api_key"),
+            Self::Sub2apiQuickLink => ("sub2api.link", "provider_account"),
             Self::ClientApiKeyCreate => ("create", "client_api_key"),
             Self::ClientApiKeyUpdate => ("update", "client_api_key"),
             Self::ClientApiKeyEnabled { enabled } => {

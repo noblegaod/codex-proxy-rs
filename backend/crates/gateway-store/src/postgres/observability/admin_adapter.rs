@@ -378,6 +378,41 @@ impl PgObservabilityRepository {
 
 #[async_trait]
 impl AdminObservabilityStore for PgAdminObservabilityStore {
+    async fn sub2api_routes(
+        &self,
+        key: &str,
+        ids: &[String],
+        actors: &[String],
+    ) -> AdminStoreResult<Vec<serde_json::Value>> {
+        // 只投影已完成请求的路由；不返回凭据、邮箱、正文或原始诊断。
+        let key = key.to_owned();
+        let ids = ids.to_vec();
+        let actors = actors.to_vec();
+        self.repository.query_budget.run(&self.repository.pool, "load Sub2API routes", |mut connection| async move {
+            sqlx::query_scalar::<_, serde_json::Value>(
+                "select jsonb_build_object('id', r.id, 'actor', q.actor, 'outcome', r.outcome,
+                    'account', r.provider_account_ref, 'count', r.attempt_count,
+                    'status', coalesce(r.upstream_status_code, r.client_status_code),
+                    'sent', r.upstream_send_state,
+                    'prior', (select jsonb_agg(jsonb_build_object('index', e.attempt_index,
+                        'account', e.provider_account_ref, 'status', e.status_code)
+                        order by e.attempt_index, e.created_at, e.id)
+                        from ops_events e where e.model_request_id = r.id
+                          and e.attempt_index > 0 and e.attempt_index < r.attempt_count))
+                 from unnest($2::text[], $3::text[]) q(id,actor)
+                 join model_requests r on r.id = q.id and r.client_api_key_ref = $1
+                 where r.completed_at is not null and r.provider_kind = 'openai'
+                 and r.request_observation_json #>> '{request,sub2apiActor}' = q.actor"
+            )
+            .bind(key)
+            .bind(ids)
+            .bind(actors)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|source| postgres_unavailable("load Sub2API routes", source))
+        }).await.map_err(observability_error)
+    }
+
     async fn sub2api_users(&self, ids: &[i64]) -> AdminStoreResult<BTreeMap<i64, String>> {
         let Some(pool) = &self.sub2api else {
             return Ok(BTreeMap::new());

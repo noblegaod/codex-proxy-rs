@@ -11,6 +11,7 @@ impl From<gateway_core::engine::execution::LiveRequestSnapshot> for LiveRequestV
                 .finished_at
                 .map(|at| DateTime::<Utc>::from(at).timestamp_millis()),
             stage: row.stage,
+            binding_kind: None,
             sub2api_user: None,
             sub2api_user_id: row.actor.map(|(user, _)| user.to_string()),
             sub2api_key_id: row.actor.map(|(_, key)| key.to_string()),
@@ -303,6 +304,7 @@ pub(crate) fn usage_list_record_view(
         logical_outcome: record.outcome.as_str().to_owned(),
         client_api_key_name: record.client_api_key_name,
         sub2api_user: None,
+        binding_kind: None,
         sub2api_actor: record.sub2api_actor,
         sub2api_session: record.sub2api_session,
         id: record.id,

@@ -45,11 +45,12 @@ async fn usage(
         Err(error) => return client_access_error_response(error.into()),
     };
     let include_quota = headers.get("x-sub2api-quota").is_some_and(|v| v == "1");
+    let routes = headers.get("x-sub2api-route-ids").cloned();
     plugin_middleware::query_response(
         state.data_plane().execution(),
         client,
         RequestInput::query(super::router::USAGE_PATH.to_owned(), None, &headers),
-        move |client| usage_response(state, client, include_quota, uri),
+        move |client| usage_response(state, client, include_quota, routes, uri),
     )
     .await
 }
@@ -58,6 +59,7 @@ async fn usage_response(
     state: ApiState,
     client: AuthenticatedClient,
     include_quota: bool,
+    routes: Option<axum::http::HeaderValue>,
     uri: axum::http::Uri,
 ) -> Response {
     // 范围只能来自宿主认证后的身份，不接受插件或调用者指定 Key、账号或时间窗口
@@ -69,6 +71,30 @@ async fn usage_response(
             "invalid_usage_query",
         )
         .into_response();
+    }
+    if let Some(header) = routes {
+        let key = client.policy().key_id();
+        let dedicated = client
+            .snapshot()
+            .settings()
+            .openai_request_settings()
+            .routing_for(key)
+            .is_some_and(|r| r.mode == gateway_core::settings::SessionRoutingMode::Sub2apiUser);
+        if !dedicated {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        let Some((ids, actors)) = header.to_str().ok().and_then(route_selectors) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        return match state
+            .admin_services()
+            .observability()
+            .sub2api_routes(key.as_str(), &ids, &actors)
+            .await
+        {
+            Ok(rows) => Json(json!({ "routes": rows })).into_response(),
+            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
     }
     let budget = match state
         .admin_services()
@@ -105,6 +131,27 @@ async fn usage_response(
         body["subscription"] = quota;
     }
     Json(body).into_response()
+}
+
+// 请求号和主体必须一一对应。不能只按用户绑定来推测历史账号。
+fn route_selectors(raw: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let mut ids = Vec::new();
+    let mut actors = Vec::new();
+    for row in raw.split(',') {
+        let mut parts = row.split(':');
+        let id = parts.next()?;
+        let user = parts.next()?.parse::<i64>().ok()?;
+        let key = parts.next()?.parse::<i64>().ok()?;
+        if ids.len() >= 64 || parts.next().is_some() || user <= 0 || user >= (1_i64 << 52)
+            || key <= 0 || id.is_empty() || id.len() > 128
+            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return None;
+        }
+        ids.push(id.to_owned());
+        actors.push(format!("U{user} / K{key}"));
+    }
+    Some((ids, actors))
 }
 
 // 仅专用分组可查看订阅快照。多账号池没有统一的重置点，不合并百分比。

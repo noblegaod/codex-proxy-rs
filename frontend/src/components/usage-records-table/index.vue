@@ -60,6 +60,7 @@ const { t } = useI18n({ useScope: 'global' })
         </ZTooltip>
         <span v-else-if="sub2apiProbeLabel(row.sub2apiActor)" class="block truncate font-medium">{{ sub2apiProbeLabel(row.sub2apiActor) }}</span>
         <span class="block truncate font-mono text-z-xs text-z-text-secondary">
+          <span v-if="row.bindingKind" class="mr-1 text-z-primary">{{ t(`navigation.bindings.${row.bindingKind}`) }}</span>
           {{ row.sub2apiActor }}<span v-if="row.sub2apiSession"> · S{{ row.sub2apiSession }}</span>
         </span>
       </div>

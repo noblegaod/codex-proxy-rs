@@ -686,6 +686,27 @@ impl PgAdminClientKeyStore {
 
 #[async_trait]
 impl ClientKeyStore for PgAdminClientKeyStore {
+    async fn quick_link(
+        &self,
+        account: &str,
+        secret: String,
+        hash: Option<String>,
+        context: &MutationContext,
+    ) -> AdminStoreResult<(
+        gateway_admin::model::Revision,
+        gateway_admin::model::client_keys::QuickLink,
+    )> {
+        super::quick_link::prepare(&self.keys.pool, account, secret, hash, context).await
+    }
+
+    async fn relay_link(
+        &self,
+        hash: &str,
+        consume: bool,
+    ) -> AdminStoreResult<Option<gateway_admin::model::client_keys::RelayLink>> {
+        super::quick_link::redeem(&self.keys.pool, hash, consume).await
+    }
+
     async fn client_key_budget(
         &self,
         id: &ClientApiKeyId,

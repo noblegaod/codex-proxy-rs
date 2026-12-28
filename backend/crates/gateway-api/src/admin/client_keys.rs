@@ -783,6 +783,8 @@ where
 {
     Router::new()
         .merge(super::client_key_usage::router::<S>())
+        .route("/api/admin/client-keys/quick-link", post(quick_link::<S>))
+        .route("/api/sub2api/redeem", post(redeem_link::<S>))
         .route("/api/admin/client-keys", get(list_client_keys::<S>))
         .route(
             "/api/admin/client-keys/options",
@@ -1144,4 +1146,62 @@ fn map_wire_error(error: WireValidationError) -> AdminError {
 
 fn map_service_error(error: gateway_admin::model::AdminError) -> AdminError {
     map_admin_service_error(error)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct QuickLinkRequest {
+    account_id: String,
+    #[serde(default)]
+    issue_code: bool,
+}
+
+async fn quick_link<S: SessionState + Send + Sync>(
+    auth: AdminAuth,
+    State(state): State<S>,
+    AdminJson(input): AdminJson<QuickLinkRequest>,
+) -> Result<impl IntoResponse, AdminError> {
+    let result = state
+        .admin_services()
+        .client_keys()
+        .quick_link(
+            &input.account_id,
+            input.issue_code,
+            &auth.context().mutation_context(),
+        )
+        .await
+        .map_err(map_service_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(result),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RelayRequest {
+    consume: bool,
+}
+
+async fn redeem_link<S: SessionState + Send + Sync>(
+    State(state): State<S>,
+    headers: axum::http::HeaderMap,
+    AdminJson(input): AdminJson<RelayRequest>,
+) -> Result<impl IntoResponse, AdminError> {
+    let code = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .filter(|s| s.len() == 43)
+        .ok_or_else(AdminError::forbidden)?;
+    let result = state
+        .admin_services()
+        .client_keys()
+        .relay_link(code, input.consume)
+        .await
+        .map_err(map_service_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(result),
+    ))
 }

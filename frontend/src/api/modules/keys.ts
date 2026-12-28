@@ -289,3 +289,27 @@ export function previewKeyAlignment(id: string, accountId: string, options: Requ
 export function alignKeyBudget(data: { id: string, accountId: string, revision: number, windowKey: string, startsAt: string, endsAt: string }) {
   return request<number>({ url: '/api/admin/client-keys/budget-alignment', method: 'POST', data })
 }
+
+export interface Sub2ApiLink {
+  name: string
+  accountId: string
+  groupName: string
+  groupId: string
+  keyId: string
+  keyName: string
+  groupCreated: boolean
+  keyCreated: boolean
+  enabled: boolean
+  routingReady: boolean
+  concurrency: number | null
+  code?: string
+}
+
+export function prepareSub2ApiLink(accountId: string, issueCode = false) {
+  return request<Sub2ApiLink>({
+    url: '/api/admin/client-keys/quick-link',
+    method: 'POST',
+    data: { accountId, issueCode },
+    silent: true,
+  })
+}

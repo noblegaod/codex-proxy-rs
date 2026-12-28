@@ -35,6 +35,17 @@ use super::{map_store_error, publish_committed};
 /// API 消费的 Client Key 管理服务
 #[async_trait]
 pub trait ClientKeyService: Send + Sync {
+    async fn quick_link(
+        &self,
+        account: &str,
+        issue: bool,
+        context: &MutationContext,
+    ) -> Result<crate::model::client_keys::QuickLink, AdminError>;
+    async fn relay_link(
+        &self,
+        code: &str,
+        consume: bool,
+    ) -> Result<crate::model::client_keys::RelayLink, AdminError>;
     async fn budget_reference_accounts(
         &self,
         id: &gateway_core::policy::ClientApiKeyId,
@@ -203,6 +214,55 @@ impl DefaultClientKeyService {
 
 #[async_trait]
 impl ClientKeyService for DefaultClientKeyService {
+    async fn quick_link(
+        &self,
+        account: &str,
+        issue: bool,
+        context: &MutationContext,
+    ) -> Result<crate::model::client_keys::QuickLink, AdminError> {
+        let code = issue.then(|| {
+            let mut bytes = [0u8; 32];
+            OsRng.fill_bytes(&mut bytes);
+            URL_SAFE_NO_PAD.encode(bytes)
+        });
+        let (revision, mut result) = self
+            .store
+            .quick_link(
+                account,
+                generate_key(),
+                code.as_deref().map(link_hash),
+                context,
+            )
+            .await
+            .map_err(|e| match e.kind() {
+                AdminStoreErrorKind::Conflict if e.resource() == "dedicated link" => {
+                    AdminError::conflict(e.message())
+                }
+                _ => map_store_error(e, "Sub2API 接入"),
+            })?;
+        if result.group_created || result.key_created {
+            publish_committed(self.snapshot.as_ref(), revision).await?;
+        }
+        if result.routing_ready && result.enabled {
+            result.code = code;
+        }
+        Ok(result)
+    }
+
+    async fn relay_link(
+        &self,
+        code: &str,
+        consume: bool,
+    ) -> Result<crate::model::client_keys::RelayLink, AdminError> {
+        self.store
+            .relay_link(&link_hash(code), consume)
+            .await
+            .map_err(|e| map_store_error(e, "Sub2API 接入"))?
+            .ok_or_else(|| {
+                AdminError::invalid("接入码已失效或绑定范围已变化，请返回 CPR 重新发起。")
+            })
+    }
+
     async fn batch_update(
         &self,
         context: &MutationContext,
@@ -525,4 +585,9 @@ fn validate_peer_sharing(
             ClientPeerSharingError::PlansWithoutPool => "公开套餐分布需要先公开账号池",
         })
     })
+}
+
+fn link_hash(value: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(value.as_bytes()))
 }

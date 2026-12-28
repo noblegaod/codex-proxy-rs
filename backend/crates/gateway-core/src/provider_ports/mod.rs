@@ -14,6 +14,7 @@ pub use affinity::{
     ProviderAccountAdmission, ProviderResourceStore, ProviderSessionAffinityKey,
     ProviderSessionAffinityPort, ProviderSessionAlias, ProviderSessionBinding,
     ProviderSessionClaim, ProviderSessionExclusionPort, ProviderSessionExclusions, ResourceUpdate,
+    SessionBlock, SmartSessionRequest,
 };
 pub use session_affinity::{ProviderSessionAffinityState, session_migration_blocked};
 mod catalog;

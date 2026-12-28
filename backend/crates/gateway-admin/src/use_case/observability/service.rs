@@ -27,6 +27,13 @@ use std::sync::Arc;
 /// API 消费的观测控制面服务
 #[async_trait]
 pub trait ObservabilityService: Send + Sync {
+    async fn sub2api_routes(
+        &self,
+        key: &str,
+        ids: &[String],
+        actors: &[String],
+    ) -> Result<Vec<serde_json::Value>, AdminError>;
+
     async fn sub2api_users(&self, ids: &[i64]) -> std::collections::BTreeMap<i64, String>;
 
     async fn dashboard_summary(
@@ -217,6 +224,21 @@ impl DefaultObservabilityService {
 
 #[async_trait]
 impl ObservabilityService for DefaultObservabilityService {
+    async fn sub2api_routes(
+        &self,
+        key: &str,
+        ids: &[String],
+        actors: &[String],
+    ) -> Result<Vec<serde_json::Value>, AdminError> {
+        if ids.is_empty() || ids.len() > 64 || ids.len() != actors.len() {
+            return Err(AdminError::invalid("无效的路由查询范围"));
+        }
+        self.store
+            .sub2api_routes(key, ids, actors)
+            .await
+            .map_err(|error| map_store_error(error, "Sub2API routes"))
+    }
+
     async fn sub2api_users(&self, ids: &[i64]) -> std::collections::BTreeMap<i64, String> {
         if ids.is_empty() {
             return Default::default();

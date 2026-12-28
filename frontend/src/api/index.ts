@@ -24,6 +24,8 @@ export * from './modules/plugins'
 // 代理管理
 export * from './modules/proxies'
 
+export * from './modules/session-bindings'
+
 // 设置管理
 export * from './modules/settings'
 

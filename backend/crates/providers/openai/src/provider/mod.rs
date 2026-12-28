@@ -157,6 +157,86 @@ pub struct CodexProvider {
     live_gateway: Option<Arc<CodexLiveGateway>>,
 }
 
+// 只决定缺失绑定时能否建档，不改写原始历史或工具声明
+fn can_start_dialogue(
+    body: &Map<String, Value>,
+    request: &CodexResponsesRequest,
+    context: &AttemptContext,
+) -> bool {
+    if request.turn_state.is_some()
+        || request.semantics(None).compact
+        || body
+            .get("previous_response_id")
+            .is_some_and(|v| !v.is_null())
+        || body.get("conversation").is_some_and(|v| !v.is_null())
+    {
+        return false;
+    }
+    match body.get("input") {
+        Some(Value::String(text)) => !text.trim().is_empty(),
+        Some(Value::Array(items)) => {
+            if items.is_empty() {
+                return false;
+            }
+            if items.iter().all(|item| {
+                matches!(
+                    item.get("role").and_then(Value::as_str),
+                    Some("user" | "developer" | "system")
+                ) && matches!(
+                    item.get("type").and_then(Value::as_str),
+                    None | Some("message")
+                )
+            }) {
+                return true;
+            }
+            // 无会话标识的纯文字历史只可回到唯一授权账号，不能按当前在线数量判断
+            request.client_account_session_id.is_none()
+                && request.client_thread_id.is_none()
+                && request.parent_thread_id.is_none()
+                && !request.client_account_follow_only
+                && items.iter().all(plain_text_message)
+                && context
+                    .account_scope()
+                    .is_some_and(|scope| scope.allowed_account_ids().take(2).count() == 1)
+        }
+        _ => false,
+    }
+}
+
+fn plain_text_message(item: &Value) -> bool {
+    if !matches!(
+        item.get("role").and_then(Value::as_str),
+        Some("user" | "assistant" | "developer" | "system")
+    ) || !matches!(
+        item.get("type").and_then(Value::as_str),
+        None | Some("message")
+    ) || [
+        "id",
+        "call_id",
+        "tool_calls",
+        "function_call",
+        "encrypted_content",
+    ]
+    .iter()
+    .any(|key| item.get(key).is_some_and(|v| !v.is_null()))
+    {
+        return false;
+    }
+    match item.get("content") {
+        Some(Value::String(_)) => true,
+        Some(Value::Array(parts)) => {
+            !parts.is_empty()
+                && parts.iter().all(|part| {
+                    matches!(
+                        part.get("type").and_then(Value::as_str),
+                        Some("input_text" | "output_text" | "text")
+                    ) && part.get("text").is_some_and(Value::is_string)
+                })
+        }
+        _ => false,
+    }
+}
+
 struct PreparedGenerateRequest {
     sub2api_user: Option<i64>,
     upstream: CodexResponsesRequest,
@@ -172,6 +252,21 @@ impl PreparedGenerateRequest {
         context: &AttemptContext,
         direct_model: bool,
     ) -> Result<PreviousResponseScope, ProviderError> {
+        if (self.continuation_requested || self.upstream.previous_response_id().is_some())
+            && self.previous_session.is_none()
+            && context
+                .openai_request_settings()
+                .routing_for(context.client_api_key_ref())
+                .is_some_and(|s| s.mode.locks_account())
+            && !context.is_diagnostic_required_account()
+        {
+            return Err(map_selection_error(
+                CredentialSelectionError::SessionRouting {
+                    code: "session_history_unverified",
+                    message: "找不到上一条回复的原账号。请切回原会话；无法恢复时请新建空白对话，不要重发历史记录或工具结果。",
+                },
+            ));
+        }
         // 公用中继 Key 不等于相同用户。只有原用户可以续接已保存的响应。
         if (self.previous_session.is_some() || self.upstream.previous_response_id().is_some())
             && self
@@ -256,7 +351,7 @@ impl CodexProvider {
         generate: &GenerateRequest,
         mut upstream: CodexResponsesRequest,
         context: &AttemptContext,
-    ) -> PreparedGenerateRequest {
+    ) -> Result<PreparedGenerateRequest, ProviderError> {
         let previous_session = decode_openai_session_state(generate);
         let continuation_requested = generate.native_continuation_requested();
         if let Some(conversation_id) = previous_session
@@ -278,7 +373,53 @@ impl CodexProvider {
             } else {
                 None
             };
+        let smart = context
+            .openai_request_settings()
+            .routing_for(context.client_api_key_ref())
+            .and_then(|s| s.smart_for(context.client_api_key_ref()));
         let session_affinity = match sub2api_user {
+            Some(user)
+                if let Some(config) = smart
+                    && !(user > (1_i64 << 52)
+                        && payload
+                            .context()
+                            .get("sub2api_key_id")
+                            .and_then(Value::as_i64)
+                            == Some(user)) =>
+            {
+                CodexSessionAffinity::for_smart_session(
+                    &upstream,
+                    gateway_core::provider_ports::SmartSessionRequest {
+                        client_key: context.client_api_key_ref().clone(),
+                        user,
+                        request_id: context.request_id().as_str().to_owned(),
+                        dispatch: payload
+                            .context()
+                            .get("sub2api_dispatch_id")
+                            .and_then(Value::as_str)
+                            .zip(
+                                payload
+                                    .context()
+                                    .get("sub2api_payload_hash")
+                                    .and_then(Value::as_str),
+                            )
+                            .map(|(id, body_hash)| {
+                                use sha2::{Digest, Sha256};
+                                let dispatch = Sha256::digest(format!(
+                                    "{}\0{user}\0{id}",
+                                    context.client_api_key_ref().as_str()
+                                ));
+                                (hex::encode(dispatch), body_hash.to_owned())
+                            }),
+                        compatibility: false,
+                        previous: previous_session
+                            .as_ref()
+                            .and_then(|state| state.smart_session.clone()),
+                        drain: config.admission
+                            == gateway_core::settings::SmartSessionAdmission::Drain,
+                    },
+                )
+            }
             Some(user) => CodexSessionAffinity::for_sub2api_user(
                 &upstream,
                 user,
@@ -288,14 +429,27 @@ impl CodexProvider {
         };
         let cyber_policy_session_key =
             derive_codex_cyber_policy_session_key(&upstream, context.client_api_key_ref());
-        PreparedGenerateRequest {
+        if let Some(affinity) = &session_affinity
+            && let Some(route) = affinity.key().smart_session()
+            && route.compatibility
+            && (continuation_requested
+                || previous_session.is_some()
+                || affinity.follow_only()
+                || upstream.client_thread_id.is_some()
+                || !can_start_dialogue(payload.body(), &upstream, context))
+        {
+            return Err(ProviderError::invalid_request(
+                "无法确认续写归属。请切回原会话继续；原会话已丢失时，请新建空白对话，不要重发旧工具结果。",
+            ).with_request_details("session_history_unverified", None).with_retry_prohibited());
+        }
+        Ok(PreparedGenerateRequest {
             sub2api_user,
             upstream,
             previous_session,
             continuation_requested,
             session_affinity,
             cyber_policy_session_key,
-        }
+        })
     }
 
     async fn remember_generate_turn(
@@ -820,12 +974,34 @@ impl Provider for CodexProvider {
         };
         let adapter = context.upstream_adapter(candidate.provider(), upstream_model)?;
         let adapted = matches!(adapter, UpstreamAdapterSelection::Adapter(_));
+        let payload = generate.protocol_payload();
+        let routing = context
+            .openai_request_settings()
+            .routing_for(context.client_api_key_ref())
+            .filter(|_| {
+                payload.protocol() == OPENAI_PROTOCOL && !context.is_diagnostic_required_account()
+            });
+        let locked = routing.is_some_and(|settings| settings.mode.locks_account());
+        if locked
+            && matches!(
+                context.continuation_attempt(),
+                ContinuationAttempt::ReplayAny
+                    | ContinuationAttempt::ReplayOwner
+                    | ContinuationAttempt::RotateForClientReplay(_)
+            )
+        {
+            return Err(ProviderError::session_migration_blocked());
+        }
         if !adapted
             && generate
                 .provider_session_state(PROVIDER_NAME)
                 .is_some_and(|state| state.extension_owner().is_some())
         {
-            return Err(continuation_replay_required_error("scope_unavailable"));
+            return Err(if locked {
+                ProviderError::session_migration_blocked()
+            } else {
+                continuation_replay_required_error("scope_unavailable")
+            });
         }
         // 跨协议转换必须在选号后执行，选号前只读取入站协议的会话身份和选号提示
         let upstream = (generate.protocol_payload().protocol() == OPENAI_PROTOCOL)
@@ -847,10 +1023,23 @@ impl Provider for CodexProvider {
         let direct_model = candidate.requires_direct_authentication();
         let preselection = upstream
             .filter(|_| !adapted)
-            .map(|upstream| self.prepare_generate_request(generate, upstream, &context));
+            .map(|upstream| self.prepare_generate_request(generate, upstream, &context))
+            .transpose()?;
         if let Some(prepared) = preselection.as_ref() {
-            prepared.checked_native_continuation_scope(&context, direct_model)?;
+            prepared
+                .checked_native_continuation_scope(&context, direct_model)
+                .map_err(|error| {
+                    if locked {
+                        locked_session_error(error)
+                    } else {
+                        error
+                    }
+                })?;
         }
+        let may_start_dialogue = !locked
+            || preselection.as_ref().is_some_and(|prepared| {
+                can_start_dialogue(payload.body(), &prepared.upstream, &context)
+            });
         let allow_preference =
             context.continuation_attempt() == ContinuationAttempt::None && !guardian;
         let cache_preference = preselection
@@ -888,7 +1077,6 @@ impl Provider for CodexProvider {
                 UpstreamSendState::NotSent,
             ));
         }
-        let payload = generate.protocol_payload();
         let protocol_affinity = if !adapted
             && payload.protocol() == gateway_protocol::chat_completions::CHAT_PROTOCOL
         {
@@ -908,13 +1096,6 @@ impl Provider for CodexProvider {
             .as_ref()
             .or(cache_preference.as_ref())
             .or(protocol_affinity.as_ref());
-        let routing = context
-            .openai_request_settings()
-            .routing_for(context.client_api_key_ref())
-            .filter(|_| {
-                payload.protocol() == OPENAI_PROTOCOL && !context.is_diagnostic_required_account()
-            });
-        let locked = routing.is_some_and(|settings| settings.mode.locks_account());
         if routing.is_some_and(|settings| {
             settings.mode == gateway_core::settings::SessionRoutingMode::Sub2apiUser
         }) && context
@@ -959,7 +1140,8 @@ impl Provider for CodexProvider {
                         session_affinity: account_affinity,
                         routing,
                         locked_profile: profile.as_ref(),
-                        may_create: !generate.native_continuation_requested()
+                        may_create: may_start_dialogue
+                            && !generate.native_continuation_requested()
                             && generate.provider_session_state(PROVIDER_NAME).is_none()
                             && !payload.body().contains_key("previous_response_id"),
                         requires_websocket,
@@ -969,16 +1151,31 @@ impl Provider for CodexProvider {
                 )
                 .await
                 .map_err(|error| {
-                    let can_request_replay = matches!(
-                        error,
-                        CredentialSelectionError::QueueRejected(
-                            gateway_core::concurrency::QueueRejection::Timeout
+                    let can_request_replay = !locked
+                        && matches!(
+                            error,
+                            CredentialSelectionError::QueueRejected(
+                                gateway_core::concurrency::QueueRejection::Timeout
+                            )
                         )
-                    ) && context.continuation_attempt()
-                        == ContinuationAttempt::Native
+                        && context.continuation_attempt() == ContinuationAttempt::Native
                         && !adapted
                         && selection_session_affinity.is_some();
-                    let error = map_selection_error(error);
+                    let mut error = map_selection_error(error);
+                    if locked {
+                        if error.kind() == ProviderErrorKind::NoEligibleAccount
+                            && error.client_visible_upstream_error().is_none()
+                        {
+                            error = error.with_client_visible_upstream_error(
+                                ClientVisibleUpstreamError::new(
+                                    "当前没有可用账号。请核对所选模型，换回原模型或联系管理员。",
+                                    None,
+                                    None,
+                                ),
+                            );
+                        }
+                        return locked_session_error(error).with_retry_prohibited();
+                    }
                     if can_request_replay {
                         error.with_continuation_recovery_disposition(
                             ContinuationRecoveryDisposition::ClientReplayRequired,
@@ -1112,6 +1309,13 @@ impl Provider for CodexProvider {
                 }),
             )
             .await
+            .map_err(|error| {
+                if locked {
+                    locked_session_error(error)
+                } else {
+                    error
+                }
+            })
     }
 }
 

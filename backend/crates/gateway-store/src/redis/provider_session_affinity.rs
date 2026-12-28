@@ -80,6 +80,7 @@ struct AliasRecord {
 #[derive(Clone)]
 pub struct RedisProviderSessionAffinityRepository {
     connection: ConnectionManager,
+    smart_pool: Option<sqlx::PgPool>,
     namespace: String,
 }
 
@@ -87,8 +88,21 @@ impl RedisProviderSessionAffinityRepository {
     pub fn new(connection: ConnectionManager, key_namespace: &str) -> StoreResult<Self> {
         Ok(Self {
             connection,
+            smart_pool: None,
             namespace: namespace(key_namespace)?,
         })
+    }
+
+    #[must_use]
+    pub fn with_smart_sessions(mut self, pool: sqlx::PgPool) -> Self {
+        self.smart_pool = Some(pool);
+        self
+    }
+
+    fn smart_pool(&self) -> Result<&sqlx::PgPool, ProviderStoreError> {
+        self.smart_pool
+            .as_ref()
+            .ok_or_else(|| provider_invalid("smart session database missing"))
     }
 
     fn cursor_key(
@@ -131,6 +145,9 @@ impl ProviderSessionAffinityPort for RedisProviderSessionAffinityRepository {
     ) -> futures::future::BoxFuture<'a, Result<Option<ProviderSessionBinding>, ProviderStoreError>>
     {
         Box::pin(async move {
+            if let Some(scope) = key.smart_session() {
+                return crate::smart_sessions::load(self.smart_pool()?, key, scope).await;
+            }
             let raw = redis::cmd("GET")
                 .arg(self.key(provider_kind, key)?)
                 .query_async::<Option<String>>(&mut self.connection.clone())
@@ -140,6 +157,16 @@ impl ProviderSessionAffinityPort for RedisProviderSessionAffinityRepository {
                 })?;
             raw.as_deref().map(BindingRecord::decode).transpose()
         })
+    }
+
+    fn paused_accounts<'a>(
+        &'a self,
+        windows: &'a [(ProviderAccountId, Option<u64>, Option<u64>)],
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<std::collections::BTreeSet<ProviderAccountId>, ProviderStoreError>,
+    > {
+        Box::pin(async move { crate::smart_sessions::paused(self.smart_pool()?, windows).await })
     }
 
     fn round_robin_cursor<'a>(
@@ -164,6 +191,11 @@ impl ProviderSessionAffinityPort for RedisProviderSessionAffinityRepository {
         admission: ProviderAccountAdmission<'a>,
     ) -> futures::future::BoxFuture<'a, Result<bool, ProviderStoreError>> {
         Box::pin(async move {
+            if let Some(claim) = admission.session()
+                && let Some(scope) = claim.key.smart_session()
+            {
+                return crate::smart_sessions::admit(self.smart_pool()?, claim, scope).await;
+            }
             let session_renewal = admission
                 .session()
                 .map_or(0, |claim| claim.renewal_interval.as_millis() as u64);

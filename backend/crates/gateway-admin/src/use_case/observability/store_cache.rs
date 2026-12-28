@@ -197,6 +197,15 @@ impl CachedObservabilityStore {
 
 #[async_trait]
 impl ObservabilityStore for CachedObservabilityStore {
+    async fn sub2api_routes(
+        &self,
+        key: &str,
+        ids: &[String],
+        actors: &[String],
+    ) -> AdminStoreResult<Vec<serde_json::Value>> {
+        self.inner.sub2api_routes(key, ids, actors).await
+    }
+
     async fn sub2api_users(
         &self,
         ids: &[i64],

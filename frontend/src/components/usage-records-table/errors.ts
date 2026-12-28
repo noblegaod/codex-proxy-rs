@@ -115,6 +115,21 @@ function usageErrorText(record: UsageListRecord): string {
 
 export function usageErrorReason(code: string | null): string | undefined {
   switch (code) {
+    case 'session_owner_conflict':
+    case 'session_identity_conflict':
+    case 'session_history_unverified':
+    case 'sub2api_continuation_mismatch':
+    case 'session_route_missing': return t('navigation.bindings.returnOriginal')
+    case 'session_expired':
+    case 'session_terminated': return t('navigation.bindings.startOver')
+    case 'session_dispatch_conflict':
+    case 'session_pending': return t('navigation.bindings.wait')
+    case 'session_assignment_paused':
+    case 'session_admission_paused':
+    case 'session_frozen':
+    case 'session_migration_blocked':
+    case 'session_outbound_identity_mismatch':
+    case 'sub2api_identity_required': return t('navigation.bindings.contact')
     case 'peer_routing_loop': return t('usage.error.routingLoop')
     case 'upstream_unavailable': return t('usage.error.upstreamUnavailable')
     case 'account_capacity_unavailable': return t('usage.error.accountCapacity')

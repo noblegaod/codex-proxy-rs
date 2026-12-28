@@ -92,6 +92,16 @@ where
             .map(LiveRequestView::from)
             .collect(),
     };
+    let ids = data
+        .requests
+        .iter()
+        .filter(|r| r.sub2api_user_id.is_some())
+        .map(|r| r.id.clone())
+        .collect::<Vec<_>>();
+    let mut kinds = state.admin_services().settings().binding_kinds(&ids).await;
+    for row in &mut data.requests {
+        row.binding_kind = kinds.remove(&row.id);
+    }
     attach_sub2api_users(
         state.admin_services().observability(),
         data.requests
@@ -184,6 +194,16 @@ where
         .await
         .map_err(map_service_error)?;
     let mut data = usage_page_view(result, time);
+    let ids = data
+        .items
+        .iter()
+        .filter(|r| r.sub2api_actor.is_some())
+        .map(|r| r.id.clone())
+        .collect::<Vec<_>>();
+    let mut kinds = state.admin_services().settings().binding_kinds(&ids).await;
+    for row in &mut data.items {
+        row.binding_kind = kinds.remove(&row.id);
+    }
     attach_sub2api_users(
         state.admin_services().observability(),
         data.items

@@ -55,7 +55,7 @@ interface AuthorizationRequest {
   settings?: AccountImportSettings
 }
 
-export function useAccountAuthorization(onComplete: () => Promise<void>) {
+export function useAccountAuthorization(onComplete: (id: string) => Promise<void>) {
   const flow = shallowRef<AccountOAuthStartResponse | null>(null)
   const status = shallowRef<Status>('idle')
   const callback = shallowRef('')
@@ -159,7 +159,7 @@ export function useAccountAuthorization(onComplete: () => Promise<void>) {
     }
     status.value = 'completing'
     try {
-      await completeAccountOAuth({
+      const result = await completeAccountOAuth({
         provider: context.provider,
         settings: context.settings,
         requireSameIdentity: context.renewal && context.provider === 'openai'
@@ -171,7 +171,7 @@ export function useAccountAuthorization(onComplete: () => Promise<void>) {
       if (!current.signal.aborted) {
         clearTimers()
         callback.value = ''
-        await onComplete()
+        await onComplete(result.accountId)
       }
     }
     catch (cause) {

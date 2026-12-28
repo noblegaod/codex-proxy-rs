@@ -673,6 +673,7 @@ async fn openai_request_settings_round_trip_into_snapshot() {
                 renewal_minutes: 5,
                 queue_minutes: 0,
                 adopt_existing: false,
+                smart_session: None,
                 require_installation: true,
             }),
             request_country: country.clone(),

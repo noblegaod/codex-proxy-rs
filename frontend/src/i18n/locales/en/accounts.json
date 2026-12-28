@@ -1,5 +1,27 @@
 {
   "accounts": {
+    "quickLink": {
+      "entry": "Connect Sub2API",
+      "setup": "Create a matching group and API key",
+      "hint": "OpenAI only. Keep existing groups and reuse dedicated keys without modifying shared groups.",
+      "prepare": "Create or reuse dedicated access",
+      "group": "Account group",
+      "key": "Client key",
+      "reuse": "Reused",
+      "created": "Created",
+      "waiting": "Waiting for import. Resume later from account actions.",
+      "skipped": "Some imports failed or were not OpenAI accounts. Check import tasks.",
+      "disabled": "Enable this account before connecting.",
+      "routing": "Select this key under Sub2API user routing, save and check again.",
+      "open": "Bind in Sub2API",
+      "copy": "Copy pairing code",
+      "codeHint": "Single use, valid for 5 minutes. If needed, paste the code in Sub2API Account Monitor.",
+      "error": "Check groups and keys, then retry setup without importing the account again.",
+      "connected": "Linked Sub2API channel",
+      "view": "Open monitor",
+      "limit": "New keys have no spending cap and are scoped to this dedicated group.",
+      "popup": "Copy the code and open Account Monitor to connect manually."
+    },
     "schedule": {
       "duty": {
         "onDuty": "Schedule · On duty",

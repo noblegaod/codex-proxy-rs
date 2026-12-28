@@ -263,6 +263,11 @@ where
     S: SessionState + Clone + Send + Sync + 'static,
 {
     Router::new()
+        .route("/api/admin/session-bindings", get(session_bindings::<S>))
+        .route(
+            "/api/admin/session-bindings/change",
+            post(change_binding::<S>),
+        )
         .route("/api/admin/settings/pricing", get(pricing::<S>))
         .route(
             "/api/admin/settings/pricing/update",
@@ -912,5 +917,54 @@ where
     Ok(AdminResponse::new(
         StatusCode::OK,
         AdminEnvelope::ok(result),
+    ))
+}
+
+async fn session_bindings<S: SessionState + Send + Sync>(
+    _auth: AdminAuth,
+    State(state): State<S>,
+    AdminQuery(query): AdminQuery<gateway_admin::model::settings::BindingQuery>,
+) -> Result<impl IntoResponse, AdminError> {
+    let mut page = state
+        .admin_services()
+        .settings()
+        .session_bindings(query)
+        .await
+        .map_err(map_service_error)?;
+    let ids = page
+        .items
+        .iter()
+        .filter_map(|row| row.user_id.as_ref()?.parse::<i64>().ok())
+        .collect::<Vec<_>>();
+    let users = state
+        .admin_services()
+        .observability()
+        .sub2api_users(&ids)
+        .await;
+    for row in &mut page.items {
+        if let Some(id) = row.user_id.as_ref().and_then(|s| s.parse::<i64>().ok()) {
+            row.user = users.get(&id).cloned();
+        }
+    }
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(page)),
+    ))
+}
+
+async fn change_binding<S: SessionState + Send + Sync>(
+    auth: AdminAuth,
+    State(state): State<S>,
+    AdminJson(command): AdminJson<gateway_admin::model::settings::BindingChange>,
+) -> Result<impl IntoResponse, AdminError> {
+    state
+        .admin_services()
+        .settings()
+        .change_binding(command, &auth.context().mutation_context())
+        .await
+        .map_err(map_service_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(serde_json::json!({"saved":true})),
     ))
 }

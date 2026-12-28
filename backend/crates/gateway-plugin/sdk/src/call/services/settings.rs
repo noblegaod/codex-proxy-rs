@@ -120,6 +120,22 @@ pub enum SessionRoutingMode {
     Sub2apiUser,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SmartSessionAdmission {
+    Open,
+    Drain,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SmartSessionSettings {
+    pub client_key_ids: Vec<String>,
+    pub admission: SmartSessionAdmission,
+    pub idle_hours: u32,
+    pub creation_minutes: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionRouting {
@@ -129,6 +145,8 @@ pub struct SessionRouting {
     pub renewal_minutes: u32,
     pub queue_minutes: u32,
     pub adopt_existing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smart_session: Option<SmartSessionSettings>,
     pub require_installation: bool,
 }
 

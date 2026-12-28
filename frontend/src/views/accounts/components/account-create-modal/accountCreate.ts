@@ -6,6 +6,7 @@ export type AccountCreateSource = { kind: 'bundle' } | { kind: 'provider', id: s
 type AccountImportInputMode = 'access_token' | 'refresh_token' | 'json'
 
 export interface AccountCreateForm {
+  quickLink?: boolean
   name: string
   source: AccountCreateSource | null
   migration?: { source: string, proxy: boolean, refreshHandoff?: boolean, document?: Record<string, unknown> }

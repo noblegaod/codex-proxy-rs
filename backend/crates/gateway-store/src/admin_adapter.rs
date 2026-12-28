@@ -16,6 +16,26 @@ pub(crate) struct AdminSettingsStoreAdapter {
 
 #[async_trait::async_trait]
 impl SettingsStore for AdminSettingsStoreAdapter {
+    async fn binding_kinds(
+        &self,
+        ids: &[String],
+    ) -> AdminStoreResult<std::collections::BTreeMap<String, String>> {
+        self.control_plane.binding_kinds(ids).await
+    }
+    async fn session_bindings(
+        &self,
+        query: gateway_admin::model::settings::BindingQuery,
+    ) -> AdminStoreResult<gateway_admin::model::settings::SessionBindingPage> {
+        self.control_plane.session_bindings(query).await
+    }
+    async fn change_binding(
+        &self,
+        command: gateway_admin::model::settings::BindingChange,
+        context: &MutationContext,
+    ) -> AdminStoreResult<()> {
+        self.control_plane.change_binding(command, context).await
+    }
+
     async fn load_pricing(&self) -> AdminStoreResult<gateway_admin::model::pricing::StoredPricing> {
         self.control_plane
             .load_pricing()
@@ -100,7 +120,13 @@ impl SettingsStore for AdminSettingsStoreAdapter {
             replacement,
         )
         .await
-        .map_err(|error| admin_store_error("runtime settings", error))?;
+        .map_err(|error| match error {
+            StoreError::Conflict {
+                entity: "smart session scope",
+                ..
+            } => admin_store_error("smart session scope", error),
+            _ => admin_store_error("runtime settings", error),
+        })?;
         admin_runtime_settings(snapshot.settings)
     }
 

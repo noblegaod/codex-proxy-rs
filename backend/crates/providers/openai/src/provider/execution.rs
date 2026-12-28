@@ -71,7 +71,7 @@ impl CodexProvider {
             generate.protocol_payload().context(),
             &middleware_headers,
         );
-        let processed = self.prepare_generate_request(&generate, upstream, &context);
+        let processed = self.prepare_generate_request(&generate, upstream, &context)?;
         let native_scope = processed.checked_native_continuation_scope(&context, direct_model)?;
         let mut upstream_request = processed.upstream;
         upstream_request.client_api_key_id = Some(context.client_api_key_ref().as_str().to_owned());
@@ -379,6 +379,11 @@ impl CodexProvider {
         let response_store = upstream_request.store();
         let session_capture =
             (!continuation_requested || previous_session.is_some()).then(|| OpenAiSessionCapture {
+                smart_session: processed
+                    .session_affinity
+                    .as_ref()
+                    .filter(|a| a.key().smart_session().is_some())
+                    .map(|a| a.persistence_hash().to_owned()),
                 sub2api_user: processed.sub2api_user,
                 account_id: lease.account_id().as_str().to_owned(),
                 reviewer_model,
@@ -964,6 +969,8 @@ struct ColdJsonResponse {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct OpenAiSessionState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) smart_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) sub2api_user: Option<i64>,
     pub(super) account_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -987,6 +994,7 @@ pub(super) enum OpenAiContinuationScope {
 }
 
 struct OpenAiSessionCapture {
+    smart_session: Option<String>,
     sub2api_user: Option<i64>,
     account_id: String,
     reviewer_model: Option<String>,
@@ -1030,6 +1038,7 @@ fn encode_openai_session_capture(
         ));
     };
     encode_openai_session_state(OpenAiSessionState {
+        smart_session: capture.smart_session.clone(),
         sub2api_user: capture.sub2api_user,
         account_id: capture.account_id.clone(),
         reviewer_model: capture.reviewer_model.clone(),
@@ -1573,6 +1582,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                     failure.error,
                     &request,
                     ReplayBoundary::BeforeSemanticOutput,
+                    lease.is_locked(),
                 ))?;
                 return;
             }
@@ -1780,6 +1790,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                         failure.error,
                         &request,
                         ReplayBoundary::from_semantic_output(client_events.replay_closed()),
+                        lease.is_locked(),
                     ))?;
                     return;
                 }
@@ -1938,13 +1949,14 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                     failure.error,
                     &request,
                     ReplayBoundary::from_semantic_output(failure_after_commit),
+                    lease.is_locked(),
                 );
                 if request.defer_failed_continuation
                     && let Some(updates) = &response_metadata_updates
                 {
                     let held = updates.lock().await.failed_continuation.take();
                     if let Some(held) = held {
-                        let retry = error.continuation_recovery_disposition() == Some(ContinuationRecoveryDisposition::ClientReplayRequired)
+                        let retry = !lease.is_locked() && error.continuation_recovery_disposition() == Some(ContinuationRecoveryDisposition::ClientReplayRequired)
                             && context.allows_continuation_backoff(&error);
                         if held.resolve(retry).await {
                             Err(error.with_continuation_recovery_disposition(ContinuationRecoveryDisposition::RetryExactConnection))?;
@@ -2081,6 +2093,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                 failure.error,
                 &request,
                 ReplayBoundary::from_semantic_output(failure_after_commit),
+                lease.is_locked(),
             ))?;
             return;
         }

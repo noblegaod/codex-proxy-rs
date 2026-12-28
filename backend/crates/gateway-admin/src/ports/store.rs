@@ -104,6 +104,11 @@ impl AdminStoreError {
     }
 
     #[must_use]
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
+    #[must_use]
     pub const fn resource(&self) -> &'static str {
         self.resource
     }
@@ -400,6 +405,27 @@ pub trait AuthStore: Send + Sync {
 /// Client API Key 资料读取与管理写入
 #[async_trait]
 pub trait ClientKeyStore: Send + Sync {
+    async fn quick_link(
+        &self,
+        _account: &str,
+        _new_key: String,
+        _code_hash: Option<String>,
+        _context: &MutationContext,
+    ) -> AdminStoreResult<(crate::model::Revision, crate::model::client_keys::QuickLink)> {
+        Err(AdminStoreError::new(
+            AdminStoreErrorKind::Unavailable,
+            "quick link",
+            "unavailable",
+        ))
+    }
+    async fn relay_link(
+        &self,
+        _hash: &str,
+        _consume: bool,
+    ) -> AdminStoreResult<Option<crate::model::client_keys::RelayLink>> {
+        Ok(None)
+    }
+
     async fn client_key_budget(
         &self,
         id: &gateway_core::policy::ClientApiKeyId,
@@ -546,6 +572,15 @@ pub trait UsageBillingProjector: Send + Sync {
 /// 用量、趋势、诊断与运维错误的只读能力
 #[async_trait]
 pub trait ObservabilityStore: Send + Sync {
+    async fn sub2api_routes(
+        &self,
+        _key: &str,
+        _ids: &[String],
+        _actors: &[String],
+    ) -> AdminStoreResult<Vec<serde_json::Value>> {
+        Ok(Vec::new())
+    }
+
     async fn sub2api_users(
         &self,
         _ids: &[i64],
@@ -642,6 +677,34 @@ pub trait ObservabilityStore: Send + Sync {
 /// Runtime settings 与管理员 API Key 写入
 #[async_trait]
 pub trait SettingsStore: Send + Sync {
+    async fn binding_kinds(
+        &self,
+        _ids: &[String],
+    ) -> AdminStoreResult<std::collections::BTreeMap<String, String>> {
+        Ok(Default::default())
+    }
+    async fn session_bindings(
+        &self,
+        _query: crate::model::settings::BindingQuery,
+    ) -> AdminStoreResult<crate::model::settings::SessionBindingPage> {
+        Err(AdminStoreError::new(
+            AdminStoreErrorKind::Unavailable,
+            "session bindings",
+            "unavailable",
+        ))
+    }
+    async fn change_binding(
+        &self,
+        _command: crate::model::settings::BindingChange,
+        _context: &MutationContext,
+    ) -> AdminStoreResult<()> {
+        Err(AdminStoreError::new(
+            AdminStoreErrorKind::Unavailable,
+            "session bindings",
+            "unavailable",
+        ))
+    }
+
     async fn load_pricing(&self) -> AdminStoreResult<crate::model::pricing::StoredPricing>;
     async fn sync_pricing(
         &self,
