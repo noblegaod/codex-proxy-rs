@@ -2066,13 +2066,30 @@ fn routed_context_with_smart(
 
 #[tokio::test]
 async fn sub2api_http_sse_uses_oauth_websocket_without_forwarding_relay_identity() {
+    check_sub2api_websocket(false).await;
+}
+
+#[tokio::test]
+async fn smart_sse_waits_for_slow_opening_to_keep_unstored_history() {
+    check_sub2api_websocket(true).await;
+}
+
+async fn check_sub2api_websocket(smart: bool) {
     use gateway_core::settings::SessionRoutingMode::Sub2apiUser;
+    use gateway_core::settings::{SmartSessionAdmission, SmartSessionSettings};
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_subagent_a").await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
+        if smart {
+            // 刻意超过普通请求的 800ms 快路径预算，不能另开 HTTP 请求丢失续接状态
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                _ = listener.accept() => panic!("unexpected HTTP fallback during smart session opening"),
+            }
+        }
         let mut socket =
             crate::transport::accept_codex_test_websocket_with(socket, |req, response| {
                 assert!(!req.headers().contains_key("x-sub2api-user-id"));
@@ -2086,6 +2103,7 @@ async fn sub2api_http_sse_uses_oauth_websocket_without_forwarding_relay_identity
         let first = socket.next().await.unwrap().unwrap();
         let body: Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
         assert_eq!(body["type"], "response.create");
+        assert_eq!(body["store"], false);
         assert!(body.get("sub2api_user_id").is_none() && body.get("sub2api_key_id").is_none());
         for event in [
             json!({"type":"response.created","response":{"id":"resp_relay","status":"in_progress"}}),
@@ -2099,7 +2117,7 @@ async fn sub2api_http_sse_uses_oauth_websocket_without_forwarding_relay_identity
     });
     let request = ProtocolPayload::json_object(
         "openai",
-        json!({"model":"gpt-5.4","input":"hello","stream":true})
+        json!({"model":"gpt-5.4","input":"hello","stream":true,"store":false})
             .as_object()
             .unwrap()
             .clone(),
@@ -2108,7 +2126,7 @@ async fn sub2api_http_sse_uses_oauth_websocket_without_forwarding_relay_identity
     .with_context(Map::from_iter([
         ("sub2api_user_id".into(), json!(42)),
         ("sub2api_key_id".into(), json!(7)),
-        ("session_id".into(), json!("relay-session")),
+        ("session_id".into(), json!(uuid::Uuid::now_v7().to_string())),
     ]));
     let mut events = provider_with_base_url(&store, base_url)
         .execute(
@@ -2116,12 +2134,18 @@ async fn sub2api_http_sse_uses_oauth_websocket_without_forwarding_relay_identity
                 "openai",
                 Operation::Generate(GenerateRequest::from_protocol_payload(request)),
             ),
-            routed_context(
+            routed_context_with_smart(
                 ROUTE_KEY_A,
                 Sub2apiUser,
                 None,
                 None,
                 contract_account_scope(),
+                smart.then(|| SmartSessionSettings {
+                    client_key_ids: vec![ROUTE_KEY_A.into()],
+                    admission: SmartSessionAdmission::Open,
+                    idle_hours: 720,
+                    creation_minutes: 10,
+                }),
             ),
         )
         .await

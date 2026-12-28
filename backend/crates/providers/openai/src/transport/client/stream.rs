@@ -356,7 +356,10 @@ impl CodexBackendClient {
         let mut body = serde_json::Value::Object(std::mem::take(websocket_request.body_mut()));
         let can_reduce_history = self.protocol == OpenAiUpstreamProtocol::Codex
             && self.outbound_middleware.is_none()
-            && requirement == TransportRequirement::NewChain
+            && matches!(
+                requirement,
+                TransportRequirement::NewChain | TransportRequirement::WebSocketNewChain
+            )
             && (request.stream() || request.history_protocol == HistoryProtocol::Chat)
             && !request.websocket_frame
             && request.downstream_websocket_connection_id.is_none();

@@ -116,6 +116,8 @@ pub struct CodexResponsesRequest {
     pub turn_metadata: Option<String>,
     /// 实际入站为 WS 帧时，观测优先使用本帧的轮次元数据
     pub(crate) websocket_frame: bool,
+    /// 智能会话的流式对话需要保留连接内历史，即使下游使用 HTTP/SSE
+    pub(crate) smart_session_stream: bool,
     /// 下游 `version` 扩展头；存在时上游值由 Desktop 版本画像统一生成
     pub version: Option<String>,
     /// Responses Lite 请求语义；HTTP 使用 header，WebSocket 使用 client metadata 投影
@@ -176,7 +178,7 @@ pub enum TransportRequirement {
     HttpRequired,
     /// `generate=false + store=false` 预热必须保留在同一条 WebSocket
     ExplicitWebSocketWarmup,
-    /// 客户端 WebSocket 的非持久化新链，默认在池化连接上建立后续续接状态
+    /// 客户端 WebSocket 或智能会话的非持久化新链，在池化连接上建立后续续接状态
     /// Provider 可在发送前对 OAuth 大新链选择 HTTP，后续由客户端完整重放
     WebSocketNewChain,
     /// 只能使用持有指定 connection-local response 的精确 WebSocket
@@ -249,7 +251,11 @@ pub fn transport_requirement(request: &CodexResponsesRequest) -> TransportRequir
         (Some(_), _) => TransportRequirement::ExternalUnknown,
         // HTTP store=false 的成功响应无法在池化 WebSocket 上续接，默认不走 HTTP 快路径；
         // Provider 的 OAuth 大新链预检例外通过客户端完整重放恢复后续请求
-        (None, _) if request.downstream_websocket_connection_id.is_some() && !store => {
+        (None, _)
+            if !store
+                && (request.downstream_websocket_connection_id.is_some()
+                    || request.smart_session_stream) =>
+        {
             TransportRequirement::WebSocketNewChain
         }
         (None, _) => TransportRequirement::NewChain,
@@ -727,6 +733,7 @@ impl CodexResponsesRequest {
             turn_state: None,
             turn_metadata: None,
             websocket_frame: false,
+            smart_session_stream: false,
             version: None,
             responses_lite: None,
             memgen_request: None,

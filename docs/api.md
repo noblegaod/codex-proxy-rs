@@ -3211,6 +3211,7 @@ Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，优先�
 - `clientKeyIds` 是外层生效密钥的非空子集；新 Key 自动加入外层，不自动加入试点。存在未过期且未终止的绑定时不可移出试点。选用独立入口，不直接切换在用的用户渠道
 - `open` 允许新根；`drain` 暂停新根及新别名。空闲保留 1–720 小时，续签间隔沿用外层且小于保留期。显式新根要在 `creationMinutes`（0–1440 分钟）的 UUIDv7 窗口内，0 禁止显式新根。使用 `drain` 才能同时停建无 ID 的兼容绑定
 - 同一专用入口内按用户和根对话锁定账号，Sub2API 用户密钥变化仍需重新验权。只对新分配使用智能评分，已知续写和合法分支沿用原归属。无明确会话 ID 的独立输入使用隔离的用户级兼容绑定和全局亲和时长，历史或工具结果无法证明来源时返回 `session_history_unverified`。渠道探测不进入业务绑定表
+- 智能会话的普通 Responses 流式对话在 `store=false` 时，即使客户端使用 HTTP/SSE，首轮也按需要连接内历史的 WebSocket 新链建连，不因快速建连预算耗尽切到 HTTP。显式指定 HTTP、压缩和 Guardian 专用请求仍沿用原策略。续接依赖原上游连接；超大请求回退 HTTP、连接失效或升级前已丢失的上下文不能靠绑定恢复
 - 内网 Sub2API 覆盖 `X-Sub2API-Dispatch-Id`，HTTP 请求内保持稳定，WS 桥接追加轮次；CPR 不向上游转发该头。已登记的同一分发不能作为另一个请求再次准入（`session_dispatch_conflict`）。独立重新提交、未提供可信编号或历史记录已清理时，不提供跨请求去重保证。计费仍由 Sub2API 管理
 - 入口停建、冻结、终止、过期、归属不符及结果待核对分别为 `session_admission_paused`、`session_frozen`、`session_terminated`、`session_expired`、`session_owner_conflict`、`session_pending`。请按提示切回原会话、新建对话或联系管理员。待核对的请求先查记录，不自动重发
 

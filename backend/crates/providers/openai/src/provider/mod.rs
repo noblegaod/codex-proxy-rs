@@ -427,6 +427,29 @@ impl CodexProvider {
             ),
             None => derive_codex_session_affinity(&upstream, context.client_api_key_ref()),
         };
+        if let Some(affinity) = &session_affinity
+            && let Some(route) = affinity.key().smart_session()
+            && upstream.stream()
+            && !upstream.store()
+            && !upstream.force_http_sse
+            && !upstream.is_guardian()
+            && !upstream.semantics(None).compact
+        {
+            upstream.smart_session_stream = true;
+            // 续写沿用原连接键。首轮按入口、用户和对话隔离，无会话号的独立输入按请求隔离
+            if previous_session.is_none() {
+                let anchor = if route.compatibility {
+                    route.request_id.as_str()
+                } else {
+                    upstream
+                        .local_conversation_id
+                        .as_deref()
+                        .unwrap_or_default()
+                };
+                upstream.local_conversation_id =
+                    Some(format!("{}:{anchor}", affinity.persistence_hash()));
+            }
+        }
         let cyber_policy_session_key =
             derive_codex_cyber_policy_session_key(&upstream, context.client_api_key_ref());
         if let Some(affinity) = &session_affinity
