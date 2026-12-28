@@ -162,7 +162,7 @@ fn can_start_dialogue(
     body: &Map<String, Value>,
     request: &CodexResponsesRequest,
     context: &AttemptContext,
-    ordinary_user: bool,
+    allow_desktop_context: bool,
 ) -> bool {
     if request.turn_state.is_some()
         || request.semantics(None).compact
@@ -188,8 +188,8 @@ fn can_start_dialogue(
                     Some("user" | "developer" | "system")
                 )
             };
-            // 普通用户首轮可以附带 Desktop 环境信息，但附加项本身不能发起对话
-            let allow_context = ordinary_user
+            // 首轮可以附带 Desktop 环境信息，但附加项本身不能发起对话
+            let allow_context = allow_desktop_context
                 && items
                     .iter()
                     .any(|item| message(item) && item["role"] == "user");
@@ -1090,13 +1090,23 @@ impl Provider for CodexProvider {
                     }
                 })?;
         }
-        let ordinary_user = routing.is_some_and(|settings| {
-            settings.mode == gateway_core::settings::SessionRoutingMode::Sub2apiUser
-                && settings.smart_for(context.client_api_key_ref()).is_none()
+        // 无标识的智能兼容入口仍只接受独立输入；显式新根由选号器校验创建窗口。
+        let allow_desktop_context = preselection.as_ref().is_some_and(|prepared| {
+            prepared.sub2api_user.is_some()
+                && prepared
+                    .session_affinity
+                    .as_ref()
+                    .and_then(|affinity| affinity.key().smart_session())
+                    .is_none_or(|route| !route.compatibility)
         });
         let may_start_dialogue = !locked
             || preselection.as_ref().is_some_and(|prepared| {
-                can_start_dialogue(payload.body(), &prepared.upstream, &context, ordinary_user)
+                can_start_dialogue(
+                    payload.body(),
+                    &prepared.upstream,
+                    &context,
+                    allow_desktop_context,
+                )
             });
         let allow_preference =
             context.continuation_attempt() == ContinuationAttempt::None && !guardian;
@@ -1201,8 +1211,9 @@ impl Provider for CodexProvider {
                         may_create: may_start_dialogue
                             && !generate.native_continuation_requested()
                             && generate.provider_session_state(PROVIDER_NAME).is_none()
-                            // 普通入口允许显式 null，非空引用已由 can_start_dialogue 排除
-                            && (ordinary_user || !payload.body().contains_key("previous_response_id")),
+                            // Desktop 首轮允许显式 null，非空引用已由 can_start_dialogue 排除
+                            && (allow_desktop_context
+                                || !payload.body().contains_key("previous_response_id")),
                         requires_websocket,
                         guardian,
                         daybreak: generate.daybreak(),

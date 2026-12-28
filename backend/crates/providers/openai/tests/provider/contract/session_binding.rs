@@ -3368,6 +3368,16 @@ async fn smart_dialogues_isolate_roots_and_only_accept_independent_fallback() {
     let a = uuid::Uuid::now_v7().to_string();
     let b = uuid::Uuid::now_v7().to_string();
     use SmartSessionAdmission::{Drain, Open};
+    let desktop = json!([{"type":"function_call_output","namespace":"agent","name":"ide_context","output":"workspace info"},{"role":"user","content":"hello"}]);
+    let fresh = uuid::Uuid::now_v7().to_string();
+    let first = execute(Some(&fresh), desktop.clone(), 7, "acct_subagent_a", Open)
+        .await
+        .expect("an explicit new smart root can include Desktop context");
+    assert_eq!(
+        first.metadata().provider_account_id().as_str(),
+        "acct_subagent_a"
+    );
+    drop(first);
     for (session, key, owner, admission) in [
         (Some(a.as_str()), 7, "acct_subagent_a", Open),
         (Some(b.as_str()), 7, "acct_subagent_b", Open),
@@ -3389,10 +3399,13 @@ async fn smart_dialogues_isolate_roots_and_only_accept_independent_fallback() {
         "acct_subagent_b"
     );
     drop(resumed);
+    let tool_session = uuid::Uuid::now_v7().to_string();
     for (session, input, admission) in [
+        (None, desktop.clone(), Open),
+        (Some("old-dialogue"), desktop, Open),
         (
-            None,
-            json!([{"type":"function_call_output","namespace":"agent","name":"ide_context","output":"workspace info"},{"role":"user","content":"hello"}]),
+            Some(tool_session.as_str()),
+            json!([{"type":"function_call_output","namespace":"agent","name":"ide_context","call_id":"call_1","output":"result"},{"role":"user","content":"continue"}]),
             Open,
         ),
         (
@@ -3411,5 +3424,5 @@ async fn smart_dialogues_isolate_roots_and_only_accept_independent_fallback() {
         assert_eq!(error.send_state(), UpstreamSendState::NotSent);
         assert!(error.retry_is_prohibited());
     }
-    assert_eq!(affinity.binding_count(), 3);
+    assert_eq!(affinity.binding_count(), 4);
 }
