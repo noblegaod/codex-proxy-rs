@@ -162,6 +162,7 @@ fn can_start_dialogue(
     body: &Map<String, Value>,
     request: &CodexResponsesRequest,
     context: &AttemptContext,
+    ordinary_user: bool,
 ) -> bool {
     if request.turn_state.is_some()
         || request.semantics(None).compact
@@ -178,15 +179,24 @@ fn can_start_dialogue(
             if items.is_empty() {
                 return false;
             }
-            if items.iter().all(|item| {
+            let message = |item: &Value| {
                 matches!(
-                    item.get("role").and_then(Value::as_str),
-                    Some("user" | "developer" | "system")
-                ) && matches!(
                     item.get("type").and_then(Value::as_str),
                     None | Some("message")
+                ) && matches!(
+                    item.get("role").and_then(Value::as_str),
+                    Some("user" | "developer" | "system")
                 )
-            }) {
+            };
+            // 普通用户首轮可以附带 Desktop 环境信息，但附加项本身不能发起对话
+            let allow_context = ordinary_user
+                && items
+                    .iter()
+                    .any(|item| message(item) && item["role"] == "user");
+            if items
+                .iter()
+                .all(|item| message(item) || (allow_context && desktop_context_item(item)))
+            {
                 return true;
             }
             // 无会话标识的纯文字历史只可回到唯一授权账号，不能按当前在线数量判断
@@ -198,6 +208,27 @@ fn can_start_dialogue(
                 && context
                     .account_scope()
                     .is_some_and(|scope| scope.allowed_account_ids().take(2).count() == 1)
+        }
+        _ => false,
+    }
+}
+
+// 与 Sub2API 的 isStandaloneResponseInput 一致，带调用标识的回执仍须跟随原绑定
+fn desktop_context_item(item: &Value) -> bool {
+    match item.get("type").and_then(Value::as_str) {
+        Some("additional_tools" | "configuration_update") => true,
+        Some("function_call_output") => {
+            item["namespace"] == "agent"
+                && item["name"]
+                    .as_str()
+                    .is_some_and(|name| !name.trim().is_empty())
+                && item["output"].is_string()
+                && item.get("role").is_none()
+                && item.get("content").is_none()
+                && ["call_id", "tool_call_id"].iter().all(|field| {
+                    item.get(field)
+                        .is_none_or(|id| id.as_str().is_some_and(|id| id.trim().is_empty()))
+                })
         }
         _ => false,
     }
@@ -459,7 +490,7 @@ impl CodexProvider {
                 || previous_session.is_some()
                 || affinity.follow_only()
                 || upstream.client_thread_id.is_some()
-                || !can_start_dialogue(payload.body(), &upstream, context))
+                || !can_start_dialogue(payload.body(), &upstream, context, false))
         {
             return Err(ProviderError::invalid_request(
                 "无法确认续写归属。请切回原会话继续；原会话已丢失时，请新建空白对话，不要重发旧工具结果。",
@@ -1059,9 +1090,13 @@ impl Provider for CodexProvider {
                     }
                 })?;
         }
+        let ordinary_user = routing.is_some_and(|settings| {
+            settings.mode == gateway_core::settings::SessionRoutingMode::Sub2apiUser
+                && settings.smart_for(context.client_api_key_ref()).is_none()
+        });
         let may_start_dialogue = !locked
             || preselection.as_ref().is_some_and(|prepared| {
-                can_start_dialogue(payload.body(), &prepared.upstream, &context)
+                can_start_dialogue(payload.body(), &prepared.upstream, &context, ordinary_user)
             });
         let allow_preference =
             context.continuation_attempt() == ContinuationAttempt::None && !guardian;
@@ -1166,7 +1201,8 @@ impl Provider for CodexProvider {
                         may_create: may_start_dialogue
                             && !generate.native_continuation_requested()
                             && generate.provider_session_state(PROVIDER_NAME).is_none()
-                            && !payload.body().contains_key("previous_response_id"),
+                            // 普通入口允许显式 null，非空引用已由 can_start_dialogue 排除
+                            && (ordinary_user || !payload.body().contains_key("previous_response_id")),
                         requires_websocket,
                         guardian,
                         daybreak: generate.daybreak(),

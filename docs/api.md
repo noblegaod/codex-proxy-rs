@@ -3191,6 +3191,7 @@ Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，优先�
 「完全黏性」和「Sub2API 用户」使用原有绑定核对账号与出站身份，不为已锁定的续写自动换号、删除上一条响应 ID 或要求客户端重放整段历史。Sub2API 经 WebSocket 转 HTTP 时，保留能确认归属的 `previous_response_id` 和本轮增量
 
 - 普通「Sub2API 用户」模式复用入口和用户的有效绑定，不要求普通聊天额外登记会话 ID。明确的续写、子线程和工具结果不能新建账号绑定
+- 普通模式下，用户首条消息可以附带 Desktop 环境信息、工具声明和推理配置。没有调用标识、带名称且输出为文本的 `agent` 上下文不算历史工具回执；`previous_response_id: null` 不算续写。单独的附加项不能建档，智能试点和完全黏性仍按原规则判定
 - 绑定缺失或过期时，无会话或线程标识、无旧响应引用、仅包含纯文字消息的历史，只允许在当前入口恰好授权一个账号时继续。多账号入口即使临时只有一个账号在线，也不能按此规则重新分配。该例外同样适用于智能会话的无标识兼容入口，不覆盖暂停新建、冻结或已知归属冲突
 - `session_route_missing`、`session_history_unverified` 或 `session_owner_conflict`：切回原主会话和原入口。无法恢复时新建空白对话，只提供必要背景，不要重发旧工具结果。上游已确认上下文丢失（`session_history_unavailable`）时直接新建空白对话
 - `session_busy` 或 `session_lookup_unavailable`：稍后在原会话重试，持续失败请联系管理员。`session_quota_exhausted`：等待额度恢复或新建对话。同一入口按用户绑定时，新建对话不保证换号

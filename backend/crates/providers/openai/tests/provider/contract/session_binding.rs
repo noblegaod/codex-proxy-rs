@@ -2236,6 +2236,93 @@ async fn sub2api_lost_history_is_terminal_without_client_replay() {
 }
 
 #[tokio::test]
+async fn sub2api_desktop_first_turn_distinguishes_context_from_tool_results() {
+    use gateway_core::settings::SessionRoutingMode::Sub2apiUser;
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_subagent_a").await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream"),
+        )
+        .mount(&server)
+        .await;
+    let affinity = Arc::new(MemorySessionAffinity::default());
+    let provider = provider_with_affinity_and_base_url(&store, affinity.clone(), server.uri());
+    let execute = |user: i64, body: Value| {
+        let session = uuid::Uuid::now_v7().to_string();
+        let payload = ProtocolPayload::json_object("openai", body.as_object().unwrap().clone())
+            .unwrap()
+            .with_context(Map::from_iter([
+                ("session_id".into(), json!(session)),
+                ("thread_id".into(), json!(session)),
+                ("sub2api_user_id".into(), json!(user)),
+                ("sub2api_key_id".into(), json!(98)),
+                ("use_websocket".into(), json!(false)),
+            ]));
+        provider.clone().execute(
+            planned_request(
+                "openai",
+                Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
+            ),
+            routed_context(
+                ROUTE_KEY_A,
+                Sub2apiUser,
+                None,
+                None,
+                contract_account_scope(),
+            ),
+        )
+    };
+    let message =
+        json!({"role":"user","type":"message","content":[{"type":"input_text","text":"hello"}]});
+    let context = json!({"type":"function_call_output","namespace":"agent","name":"ide_context","output":"workspace info"});
+    for item in [
+        json!({"type":"function_call_output","namespace":"agent","name":"ide_context","output":"result","call_id":"call_1"}),
+        json!({"type":"function_call_output","namespace":"agent","name":"ide_context","output":"result","tool_call_id":"call_1"}),
+        json!({"type":"function_call_output","name":"tool","output":"result"}),
+        json!({"type":"item_reference","id":"item_1"}),
+        json!({"type":"message","role":"assistant","content":"history"}),
+        json!({"type":"compaction_trigger"}),
+    ] {
+        let failure = execute(
+            70,
+            json!({"model":"gpt-5.4","input":[context,item,message]}),
+        )
+        .await
+        .err()
+        .expect("history cannot open a binding");
+        assert_eq!(failure.send_state(), UpstreamSendState::NotSent);
+        assert!(failure.retry_is_prohibited());
+    }
+    assert_eq!(affinity.binding_count(), 0);
+    for (user, body) in [
+        (70, json!({"model":"gpt-5.4","input":[context,message]})),
+        (
+            71,
+            json!({"model":"gpt-5.4","input":[{"type":"additional_tools","role":"developer","tools":[]},message,{"type":"configuration_update","reasoning":{"effort":"high"}}]}),
+        ),
+        (
+            72,
+            json!({"model":"gpt-5.4","input":[message],"previous_response_id":null}),
+        ),
+    ] {
+        let mut stream = execute(user, body)
+            .await
+            .expect("independent Desktop first turn");
+        while let Some(event) = stream.next().await {
+            event.expect("upstream response");
+        }
+    }
+    assert_eq!(affinity.binding_count(), 3);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 3);
+    let wire = captured_request_body(&requests[0]);
+    assert_eq!(wire["input"][0], context);
+}
+
+#[tokio::test]
 async fn sub2api_user_binding_preserves_owner_across_sessions_and_separates_users() {
     use gateway_core::settings::SessionRoutingMode::Sub2apiUser;
     let store = Arc::new(MemoryAccountStore::default());
@@ -3303,6 +3390,11 @@ async fn smart_dialogues_isolate_roots_and_only_accept_independent_fallback() {
     );
     drop(resumed);
     for (session, input, admission) in [
+        (
+            None,
+            json!([{"type":"function_call_output","namespace":"agent","name":"ide_context","output":"workspace info"},{"role":"user","content":"hello"}]),
+            Open,
+        ),
         (
             None,
             json!([{"type":"function_call_output","call_id":"call","output":"result"}]),
