@@ -153,6 +153,8 @@ impl AccountImportRequest {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartAccountAuthorizationRequest {
+    #[serde(default)]
+    pub resume_after_login: bool,
     pub outbound_proxy_id: Option<String>,
     pub provider: String,
     pub name: String,
@@ -195,6 +197,7 @@ impl StartAccountAuthorizationRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompleteAccountAuthorizationRequest {
+    pub resume_account_id: Option<String>,
     #[serde(default)]
     pub require_same_identity: bool,
     pub settings: Option<AccountImportSettingsRequest>,

@@ -1001,6 +1001,19 @@ impl ProviderAdmin for OpenAiAdminProvider {
             .map_err(map_reset_credits_error)
     }
 
+    async fn logout_all(&self, id: &ProviderAccountId) -> Result<(), ProviderAdminError> {
+        match self.profile_statistics.logout_all(id).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(provider_admin_error(ProviderAdminErrorKind::BadGateway)
+                .with_public_message(
+                    "账号已停用，ChatGPT 未确认退出，请在安全设置中退出所有设备后手动确认",
+                )),
+            Err(error) => Err(provider_admin_error(ProviderAdminErrorKind::Unavailable)
+                .with_public_message("账号已停用，无法确认退出结果，请核对授权、代理和设备状态")
+                .with_source(error)),
+        }
+    }
+
     async fn probe_credential(
         &self,
         account_id: &ProviderAccountId,

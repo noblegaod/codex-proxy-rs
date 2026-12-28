@@ -536,6 +536,64 @@ async fn repeated_reauthorization_preserves_surface_id_with_a_cleared_name() {
 }
 
 #[tokio::test]
+async fn relogin_cannot_exchange_over_a_direct_connection_after_proxy_removal() {
+    use gateway_core::account::OutboundProxy;
+    use secrecy::ExposeSecret;
+    let store = Arc::new(MemoryAccountStore::default());
+    let account_id = ProviderAccountId::new("acct_relogin").unwrap();
+    store
+        .seed_oauth_credential(ImportCodexOAuthCredential {
+            account_id: account_id.to_string(),
+            name: "cooldown".into(),
+            secret: secret("test-access"),
+            verified_account: account_profile("workspace-a"),
+            next_refresh_at: None,
+            enabled: false,
+        })
+        .await;
+    let pending = Arc::new(PendingStore::default());
+    let service = CodexOAuthAdminService::new(
+        pending.clone(),
+        Arc::new(Exchanger {
+            id_token: "unused".into(),
+        }),
+        store,
+        CodexCredentialAdmin,
+        profile(),
+        crate::support::runtime_policy(),
+    );
+    let started = service
+        .start_authorization(StartCodexOAuthAuthorization {
+            mutation: reauthorization_mutation(account_id, "relogin")
+                .with_outbound_proxy(Some(
+                    OutboundProxy::parse("socks5://127.0.0.1:9000").unwrap(),
+                ))
+                .with_outbound_proxy_id(Some("proxy_a".into())),
+        })
+        .await
+        .unwrap();
+    let state = pending
+        .pending
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .state
+        .clone();
+    let result = service
+        .complete_authorization(CompleteCodexOAuthAuthorization {
+            owner_ref: "test-owner".into(),
+            flow_id: started.flow_id,
+            callback_url: SecretString::from(format!(
+                "http://127.0.0.1:1455/auth/callback?code=test&state={}",
+                state.expose_secret()
+            )),
+        })
+        .await;
+    assert!(matches!(result, Err(CodexOAuthAdminError::Conflict)));
+}
+
+#[tokio::test]
 async fn reauthorization_binds_the_selected_slot_to_the_new_oauth_account() {
     use secrecy::ExposeSecret;
 

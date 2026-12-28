@@ -89,6 +89,16 @@ where
     S: SessionState + Send + Sync,
 {
     let command = request.into_command().map_err(map_wire_error)?;
+    if command.enabled == Some(true) {
+        for id in &command.account_ids {
+            state
+                .admin_services()
+                .credential_ops()
+                .ensure_not_cooling(id)
+                .await
+                .map_err(map_service_error)?;
+        }
+    }
     let result = state
         .admin_services()
         .accounts()
@@ -218,17 +228,39 @@ async fn start_account_authorization<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let (provider, command) = request
+    let resume = request.resume_after_login;
+    let (provider, mut command) = request
         .into_command(auth.context().mutation_context())
         .map_err(map_wire_error)?;
-    let result = state
-        .admin_services()
-        .credentials()
-        .for_provider(&provider)
-        .map_err(map_service_error)?
-        .start_authorization(command)
-        .await
-        .map_err(map_service_error)?;
+    let services = state.admin_services();
+    let result = if resume {
+        if provider.as_str() != "openai" {
+            return Err(map_service_error(AdminServiceError::invalid(
+                "仅支持 OpenAI 账号重新登录",
+            )));
+        }
+        services
+            .credential_ops()
+            .start_relogin(services.credentials(), command)
+            .await
+    } else {
+        if let Some(id) = &command.reauthorization {
+            services
+                .credential_ops()
+                .ensure_not_cooling(id.as_str())
+                .await
+                .map_err(map_service_error)?;
+            // 普通重新授权沿用账号出口，不接收调用方指定的代理
+            command.outbound_proxy = None;
+        }
+        services
+            .credentials()
+            .for_provider(&provider)
+            .map_err(map_service_error)?
+            .start_authorization(command)
+            .await
+    }
+    .map_err(map_service_error)?;
     Ok(AdminResponse::new(
         StatusCode::CREATED,
         AdminEnvelope::ok(AccountAuthorizationData::from(result)),
@@ -244,6 +276,7 @@ where
     S: SessionState + Send + Sync,
 {
     let require_same_identity = request.require_same_identity;
+    let resume_id = request.resume_account_id.clone();
     super::credentials::validate_platform_icons(
         &state,
         request
@@ -256,13 +289,30 @@ where
     let (provider, command) = request
         .into_command(auth.context().mutation_context())
         .map_err(map_wire_error)?;
-    let result = state
-        .admin_services()
-        .credentials()
-        .complete_with_identity_policy(&provider, command, require_same_identity)
-        .await
-        .map_err(map_service_error)?;
-    if provider.as_str() == "openai" {
+    let services = state.admin_services();
+    let result = if let Some(account_id) = &resume_id {
+        if provider.as_str() != "openai" || command.settings.is_some() {
+            return Err(map_service_error(AdminServiceError::invalid(
+                "启动仅支持原 OpenAI 账号，不接受导入设置",
+            )));
+        }
+        let id = AccountActionRequest {
+            account_id: account_id.clone(),
+        }
+        .into_id()
+        .map_err(map_wire_error)?;
+        services
+            .credential_ops()
+            .complete_relogin(services.credentials(), &id, command)
+            .await
+    } else {
+        services
+            .credentials()
+            .complete_with_identity_policy(&provider, command, require_same_identity)
+            .await
+    }
+    .map_err(map_service_error)?;
+    if provider.as_str() == "openai" && resume_id.is_none() {
         state
             .admin_services()
             .credential_ops()
@@ -289,6 +339,14 @@ where
     )
     .await?;
     let (command, connection) = request.into_command().map_err(map_wire_error)?;
+    if command.enabled {
+        state
+            .admin_services()
+            .credential_ops()
+            .ensure_not_cooling(&command.account_id)
+            .await
+            .map_err(map_service_error)?;
+    }
     let context = auth.context().mutation_context();
     let result = if let Some(provider_material) = connection {
         let account_id = ProviderAccountId::new(command.account_id.clone())
@@ -362,6 +420,12 @@ where
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
     let account_id = request.into_command().map_err(map_wire_error)?;
+    state
+        .admin_services()
+        .credential_ops()
+        .ensure_not_cooling(account_id.as_str())
+        .await
+        .map_err(map_service_error)?;
     let result = state
         .admin_services()
         .accounts()
@@ -391,6 +455,12 @@ where
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
     let account_id = request.into_id().map_err(map_wire_error)?;
+    state
+        .admin_services()
+        .credential_ops()
+        .ensure_not_cooling(account_id.as_str())
+        .await
+        .map_err(map_service_error)?;
     let result = state
         .admin_services()
         .accounts()

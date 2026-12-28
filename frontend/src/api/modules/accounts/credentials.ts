@@ -72,6 +72,7 @@ interface CreateAccountImportTaskParam {
 }
 
 interface AccountOAuthStartParam {
+  resumeAfterLogin?: boolean
   outboundProxyId?: string
   provider: string
   name: string
@@ -79,6 +80,7 @@ interface AccountOAuthStartParam {
 }
 
 interface AccountOAuthCompleteParam {
+  resumeAccountId?: string
   requireSameIdentity?: boolean
   settings?: AccountImportSettings
   provider: string
@@ -86,7 +88,7 @@ interface AccountOAuthCompleteParam {
   callbackUrl: string
 }
 
-export type InspectionAction = 'enable' | 'pause' | 'inspect' | 'enable_recovery' | 'pause_recovery' | 'resume_budget' | 'remove'
+export type InspectionAction = 'enable' | 'pause' | 'inspect' | 'enable_recovery' | 'pause_recovery' | 'resume_budget' | 'remove' | 'cooldown' | 'confirm_logout'
 
 export interface Inspection {
   elapsedMs: number
@@ -97,6 +99,7 @@ export interface Inspection {
 }
 
 export interface InspectionState {
+  cooldown: { startedAt: string | null } | null
   enabled: boolean
   nextAt: string | null
   pending: string | null
@@ -252,6 +255,9 @@ export function completeAccountOAuth(data: AccountOAuthCompleteParam, options: R
   return request<AccountOAuthCompleteResponse>({
     url: '/api/admin/accounts/oauth/complete',
     method: 'POST',
+    ...(data.resumeAccountId
+      ? { timeout: 90_000 }
+      : {}),
     data,
     ...options,
   })

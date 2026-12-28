@@ -1,14 +1,22 @@
 //! OAuth 凭证巡检，单实例部署在运行目录保存规则和有限的脱敏历史
 
 use crate::{
-    AccountsService,
-    model::{AdminError, AdminErrorKind, MutationActor, MutationContext, accounts::AccountRecord},
+    AccountsService, CredentialsService,
+    model::{
+        AdminError, AdminErrorKind, MutationActor, MutationContext,
+        accounts::{AccountRecord, BatchUpdateAccounts},
+        provider_credentials::{
+            AuthorizationReceiptKey, AuthorizationStarted, CompleteAuthorization,
+            CredentialMutationResult, StartAuthorization,
+        },
+        proxies::AccountProxySelection,
+    },
     ports::{provider::CredentialProbe, store::AccountStore},
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use futures::StreamExt as _;
 use gateway_core::{
-    account::{CredentialState, ProviderAccountId},
+    account::{CredentialState, OutboundProxy, ProviderAccountId},
     task::{
         ScheduledTask, WorkerContribution, WorkerCycleContext, WorkerId, WorkerKind,
         WorkerLeaseRequest, WorkerRegistration, WorkerRunnable, WorkerSchedule, WorkerTaskError,
@@ -37,6 +45,8 @@ pub struct Inspection {
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InspectionState {
+    #[serde(default)]
+    pub cooldown: Option<AccountCooldown>,
     pub enabled: bool,
     pub next_at: Option<DateTime<Utc>>,
     pub pending: Option<String>,
@@ -44,6 +54,15 @@ pub struct InspectionState {
     pub history: VecDeque<Inspection>,
     #[serde(default)]
     pub recovery: RecoveryState,
+}
+
+/// 停调度后等待退出确认，只有确认后才开始计时。重启不保留未完成的登录
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountCooldown {
+    pub started_at: Option<DateTime<Utc>>,
+    #[serde(skip)]
+    login: Option<(AuthorizationReceiptKey, String, OutboundProxy)>,
 }
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
@@ -314,7 +333,7 @@ impl CredentialOps {
         for state in entries.values_mut() {
             state.recovery.queued_revision = None;
             state.recovery.exhausted |= state.recovery.failures >= rules.refresh_limit;
-            if state.enabled {
+            if state.enabled && state.cooldown.is_none() {
                 state.next_at = Some(now);
             }
         }
@@ -353,11 +372,240 @@ impl CredentialOps {
             .or_default()
             .clone()
             .try_lock_owned()
-            .map_err(|_| AdminError::conflict("该账号正在巡检"))
+            .map_err(|_| AdminError::conflict("该账号正在执行凭证操作，请稍后再试"))
+    }
+
+    pub async fn ensure_not_cooling(&self, id: &str) -> Result<(), AdminError> {
+        if self
+            .registry
+            .lock()
+            .await
+            .entries
+            .get(id)
+            .is_some_and(|s| s.cooldown.is_some())
+        {
+            return Err(AdminError::conflict(
+                "账号正在冷却，请在凭证运营中通过 2FA 重新登录并启用",
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn cooldown(
+        &self,
+        context: &MutationContext,
+        id: &ProviderAccountId,
+    ) -> Result<(), AdminError> {
+        let _guard = self.lock(id).await?;
+        let account = self.account(id).await?;
+        self.ensure_not_cooling(id.as_str()).await?;
+        if account.enabled {
+            self.accounts
+                .batch_update(context, scheduling(id, false))
+                .await?;
+        }
+        let mut registry = self.registry.lock().await;
+        let mut state = registry
+            .entries
+            .get(id.as_str())
+            .cloned()
+            .unwrap_or_default();
+        state.pending = None;
+        state.next_at = None;
+        state.recovery.queued_revision = None;
+        state.recovery.verifying = false;
+        state.cooldown = Some(AccountCooldown::default());
+        registry.update(id.as_str(), Some(state)).await?;
+        drop(registry);
+        if !account.outbound_proxy_enabled {
+            return Err(AdminError::conflict(
+                "账号已停用，代理不可用，未发送退出请求。请在 ChatGPT 退出所有设备后确认",
+            ));
+        }
+        self.accounts.logout_all(id).await?;
+        self.record_logout(id).await
+    }
+
+    pub async fn confirm_logout(&self, id: &ProviderAccountId) -> Result<(), AdminError> {
+        let _guard = self.lock(id).await?;
+        self.record_logout(id).await
+    }
+
+    async fn record_logout(&self, id: &ProviderAccountId) -> Result<(), AdminError> {
+        if self.account(id).await?.enabled {
+            return Err(AdminError::conflict("账号已启用，请刷新账号状态"));
+        }
+        let mut registry = self.registry.lock().await;
+        let mut state = registry
+            .entries
+            .get(id.as_str())
+            .cloned()
+            .unwrap_or_default();
+        let cooldown = state
+            .cooldown
+            .as_mut()
+            .filter(|c| c.started_at.is_none())
+            .ok_or_else(|| AdminError::conflict("当前账号无需确认退出"))?;
+        cooldown.started_at = Some(Utc::now());
+        registry.update(id.as_str(), Some(state)).await
+    }
+
+    pub async fn start_relogin(
+        &self,
+        credentials: &CredentialsService,
+        command: StartAuthorization,
+    ) -> Result<AuthorizationStarted, AdminError> {
+        let id = command
+            .reauthorization
+            .clone()
+            .ok_or_else(|| AdminError::invalid("请选择冷却账号"))?;
+        let Some(AccountProxySelection::Saved(proxy_id)) = command.outbound_proxy.clone() else {
+            return Err(AdminError::invalid("重新登录必须指定已启用的代理"));
+        };
+        let _guard = self.lock(&id).await?;
+        let mut state = self
+            .registry
+            .lock()
+            .await
+            .entries
+            .get(id.as_str())
+            .cloned()
+            .unwrap_or_default();
+        let cooldown = state
+            .cooldown
+            .as_mut()
+            .filter(|c| c.started_at.is_some())
+            .ok_or_else(|| AdminError::conflict("请先确认已退出所有设备"))?;
+        let mut account = self.account(&id).await?;
+        if account.enabled {
+            return Err(AdminError::conflict("账号已启用，请先核对调度状态"));
+        }
+        // 先在停用状态绑定出口，后续交换、复验与恢复调度共用同一代理
+        if account.outbound_proxy_id.as_ref() != Some(&proxy_id) {
+            let mut change = scheduling(&id, false);
+            change.outbound_proxy = command.outbound_proxy.clone();
+            self.accounts.batch_update(&command.context, change).await?;
+            account = self.account(&id).await?;
+        }
+        let proxy = account
+            .effective_outbound_proxy()
+            .filter(|_| account.outbound_proxy_id.as_ref() == Some(&proxy_id))
+            .ok_or_else(|| AdminError::conflict("指定代理不可用，请启用或重新选择代理"))?;
+        let context = command.context.clone();
+        let flow = credentials
+            .for_provider(&account.provider_kind)?
+            .start_authorization(command)
+            .await?;
+        let key =
+            AuthorizationReceiptKey::new(account.provider_kind.clone(), &flow.flow_id, &context)?;
+        cooldown.login = Some((key, proxy_id, proxy.clone()));
+        self.registry
+            .lock()
+            .await
+            .entries
+            .insert(id.to_string(), state);
+        Ok(flow)
+    }
+
+    pub async fn complete_relogin(
+        &self,
+        credentials: &CredentialsService,
+        id: &ProviderAccountId,
+        command: CompleteAuthorization,
+    ) -> Result<CredentialMutationResult, AdminError> {
+        let _guard = self.lock(id).await?;
+        let mut state = self
+            .registry
+            .lock()
+            .await
+            .entries
+            .get(id.as_str())
+            .cloned()
+            .unwrap_or_default();
+        let (expected, proxy_id, proxy) = state
+            .cooldown
+            .as_ref()
+            .and_then(|c| c.login.as_ref())
+            .ok_or_else(|| AdminError::conflict("登录流程已失效，请重新选择代理并登录"))?;
+        let current = self.account(id).await?;
+        let context = command.context.clone();
+        let key = AuthorizationReceiptKey::new(
+            current.provider_kind.clone(),
+            &command.flow_id,
+            &context,
+        )?;
+        if *expected != key {
+            return Err(AdminError::conflict(
+                "回调不属于本次启动，请使用最新的登录窗口",
+            ));
+        }
+        let matches_proxy = |account: &AccountRecord| {
+            !account.enabled
+                && account.outbound_proxy_id.as_ref() == Some(proxy_id)
+                && account.effective_outbound_proxy() == Some(proxy)
+        };
+        if !matches_proxy(&current) {
+            return Err(AdminError::conflict(
+                "账号或代理已变更，请重新选择代理并登录",
+            ));
+        }
+        let result = credentials
+            .complete_with_identity_policy(&current.provider_kind, command, true)
+            .await?;
+        let verified = |account: &AccountRecord| {
+            matches_proxy(account)
+                && result.credential_revision == Some(account.credential_revision)
+        };
+        if &result.account_id != id || !verified(&self.account(id).await?) {
+            return Err(AdminError::conflict("账号、凭据或代理已变化，请重新登录"));
+        }
+        let now = tokio::time::Instant::now();
+        let models =
+            match tokio::time::timeout(Duration::from_secs(30), self.accounts.probe_credential(id))
+                .await
+            {
+                Ok(Ok(CredentialProbe::Models(n))) if n > 0 => n,
+                _ => {
+                    return Err(AdminError::unavailable(
+                        "授权已保存，代理或模型巡检未通过，账号仍停用。请检查代理后重新提交验证",
+                    ));
+                }
+            };
+        if !verified(&self.account(id).await?) {
+            return Err(AdminError::conflict("复验期间凭据或代理已变化，请重新登录"));
+        }
+        self.accounts
+            .batch_update(&context, scheduling(id, true))
+            .await?;
+        state.cooldown = None;
+        state.recovery.verifying = true;
+        let mut registry = self.registry.lock().await;
+        state
+            .recovery
+            .observe(&current, "ok", registry.rules, Utc::now());
+        state.record(
+            Inspection {
+                at: Utc::now(),
+                source: "authorized".into(),
+                result: "ok".into(),
+                models,
+                elapsed_ms: now.elapsed().as_millis() as u64,
+            },
+            registry.rules,
+        );
+        if let Err(error) = registry.update(id.as_str(), Some(state)).await {
+            drop(registry);
+            self.accounts
+                .batch_update(&context, scheduling(id, false))
+                .await?;
+            return Err(error);
+        }
+        Ok(result)
     }
 
     pub async fn configure(&self, id: &ProviderAccountId, enabled: bool) -> Result<(), AdminError> {
         let _guard = self.lock(id).await?;
+        self.ensure_not_cooling(id.as_str()).await?;
         self.account(id).await?;
         let mut registry = self.registry.lock().await;
         let mut state = registry
@@ -374,6 +622,7 @@ impl CredentialOps {
 
     pub async fn remove(&self, id: &ProviderAccountId) -> Result<(), AdminError> {
         let _guard = self.lock(id).await?;
+        self.ensure_not_cooling(id.as_str()).await?;
         self.registry.lock().await.update(id.as_str(), None).await
     }
 
@@ -383,6 +632,7 @@ impl CredentialOps {
         enabled: bool,
     ) -> Result<(), AdminError> {
         let _guard = self.lock(id).await?;
+        self.ensure_not_cooling(id.as_str()).await?;
         let account = self.account(id).await?;
         if enabled && !account.has_refresh_token {
             return Err(AdminError::invalid("没有可用的刷新令牌，请先重新授权"));
@@ -402,6 +652,7 @@ impl CredentialOps {
 
     pub async fn resume_budget(&self, id: &ProviderAccountId) -> Result<(), AdminError> {
         let _guard = self.lock(id).await?;
+        self.ensure_not_cooling(id.as_str()).await?;
         let mut registry = self.registry.lock().await;
         let mut state = registry
             .entries
@@ -429,6 +680,9 @@ impl CredentialOps {
             .get(id.as_str())
             .cloned()
             .unwrap_or_default();
+        if state.cooldown.is_some() {
+            return;
+        }
         if !registry.entries.contains_key(id.as_str()) {
             if source != "authorized" {
                 return;
@@ -447,6 +701,7 @@ impl CredentialOps {
 
     pub async fn inspect(&self, id: &ProviderAccountId, manual: bool) -> Result<(), AdminError> {
         let _guard = self.lock(id).await?;
+        self.ensure_not_cooling(id.as_str()).await?;
         let _permit = self
             .slots
             .try_acquire()
@@ -651,6 +906,20 @@ impl CredentialOps {
         )
         .map_err(invalid)?;
         Ok(WorkerContribution::Registration(registration))
+    }
+}
+
+fn scheduling(id: &ProviderAccountId, enabled: bool) -> BatchUpdateAccounts {
+    BatchUpdateAccounts {
+        account_ids: vec![id.to_string()],
+        enabled: Some(enabled),
+        quota_settings: None,
+        auto_use_quota_credits: None,
+        concurrency_limit: None,
+        weight: None,
+        model_access: None,
+        group_ids: None,
+        outbound_proxy: None,
     }
 }
 

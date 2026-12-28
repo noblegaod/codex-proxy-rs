@@ -16,6 +16,193 @@ use super::super::accounts::{
 use super::service;
 
 #[tokio::test]
+async fn cooldown_stops_dispatch_and_inspection_and_survives_restart() {
+    use gateway_admin::ports::store::AccountStore;
+    let log = events();
+    let store = FakeAccountStore::new("openai", log.clone());
+    let provider = FakeProviderAdmin::new("openai", log.clone());
+    let services = service(provider.clone(), store.clone()).await;
+    let id = ProviderAccountId::new("acct_test").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let ops = services.credential_ops();
+    ops.restore(dir.path()).await.unwrap();
+    ops.configure(&id, true).await.unwrap();
+    ops.configure_recovery(&id, true).await.unwrap();
+    ops.cooldown(&context("cool"), &id).await.unwrap();
+    assert!(
+        !store
+            .load_account_record(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .enabled
+    );
+    let row = &ops.states().await[id.as_str()];
+    let since = row.cooldown.as_ref().unwrap().started_at.unwrap();
+    assert!(row.next_at.is_none() && row.recovery.queued_revision.is_none());
+    assert!(ops.cooldown(&context("again"), &id).await.is_err());
+    assert_eq!(
+        recorded(&log)
+            .iter()
+            .filter(|e| **e == "provider.logout_all")
+            .count(),
+        1
+    );
+    let restarted = service(provider, store).await;
+    let ops = restarted.credential_ops();
+    ops.restore(dir.path()).await.unwrap();
+    ops.schedule(&id, "refreshed").await;
+    ops.set_rules(ops.rules().await).await.unwrap();
+    assert!(ops.inspect(&id, true).await.is_err());
+    assert!(ops.remove(&id).await.is_err());
+    let row = &ops.states().await[id.as_str()];
+    assert_eq!(row.cooldown.as_ref().unwrap().started_at, Some(since));
+    assert!(row.next_at.is_none());
+    assert!(row.recovery.enabled && row.enabled);
+}
+
+#[tokio::test]
+async fn relogin_requires_the_selected_proxy_and_a_fresh_successful_probe() {
+    use gateway_admin::{
+        model::proxies::AccountProxySelection,
+        ports::{provider::CredentialProbe, store::AccountStore},
+    };
+    use gateway_core::account::OutboundProxy;
+    let log = events();
+    let mut account = super::account_record("openai");
+    account.outbound_proxy_id = Some("proxy_a".into());
+    account.outbound_proxy = Some(OutboundProxy::parse("socks5://127.0.0.1:9000").unwrap());
+    let store = FakeAccountStore::with_account(account.clone(), log.clone());
+    let provider = FakeProviderAdmin::new("openai", log);
+    let services = service(provider.clone(), store.clone()).await;
+    let ops = services.credential_ops();
+    let id = ProviderAccountId::new("acct_test").unwrap();
+    ops.configure(&id, true).await.unwrap();
+    ops.cooldown(&context("cool"), &id).await.unwrap();
+    let start = |proxy| StartAuthorization {
+        reauthorization: Some(id.clone()),
+        name: "same".into(),
+        context: context("start"),
+        outbound_proxy: proxy,
+    };
+    assert!(
+        ops.start_relogin(services.credentials(), start(None))
+            .await
+            .is_err()
+    );
+    let flow = ops
+        .start_relogin(
+            services.credentials(),
+            start(Some(AccountProxySelection::Saved("proxy_a".into()))),
+        )
+        .await
+        .unwrap();
+    let pending = provider.pending().unwrap();
+    assert_eq!(pending.outbound_proxy_id(), Some("proxy_a"));
+    assert_eq!(pending.outbound_proxy(), account.effective_outbound_proxy());
+    let complete = || CompleteAuthorization {
+        context: context("finish"),
+        flow_id: flow.flow_id.clone(),
+        callback_url: "http://localhost/callback?code=test&state=test".into(),
+        settings: None,
+    };
+    let mut wrong = complete();
+    wrong.flow_id = "other-flow".into();
+    assert!(
+        ops.complete_relogin(services.credentials(), &id, wrong)
+            .await
+            .is_err()
+    );
+    account.enabled = false;
+    account.outbound_proxy_enabled = false;
+    store.set_accounts(vec![account.clone()]);
+    assert!(
+        ops.complete_relogin(services.credentials(), &id, complete())
+            .await
+            .is_err()
+    );
+    assert!(provider.pending().is_some());
+    account.outbound_proxy_enabled = true;
+    store.set_accounts(vec![account]);
+    *provider.probe.lock().unwrap() = CredentialProbe::Unauthorized;
+    let error = ops
+        .complete_relogin(services.credentials(), &id, complete())
+        .await
+        .unwrap_err();
+    assert!(error.message().contains("巡检"), "{error:?}");
+    assert!(
+        !store
+            .load_account_record(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .enabled
+    );
+    assert!(ops.states().await[id.as_str()].cooldown.is_some());
+    *provider.probe.lock().unwrap() = CredentialProbe::Models(3);
+    ops.complete_relogin(services.credentials(), &id, complete())
+        .await
+        .unwrap();
+    assert!(
+        store
+            .load_account_record(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .enabled
+    );
+    let row = &ops.states().await[id.as_str()];
+    assert!(row.cooldown.is_none() && row.next_at.is_some());
+    assert_eq!(row.history[0].models, 3);
+    assert!(
+        ops.complete_relogin(services.credentials(), &id, complete())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn cooldown_does_not_claim_remote_logout_on_failure() {
+    use gateway_admin::ports::store::AccountStore;
+    let log = events();
+    let mut account = super::account_record("openai");
+    account.enabled = false;
+    let store = FakeAccountStore::with_account(account, log.clone());
+    let provider = FakeProviderAdmin::new("openai", log);
+    let services = service(provider.clone(), store.clone()).await;
+    let ops = services.credential_ops();
+    let id = ProviderAccountId::new("acct_test").unwrap();
+    provider.fail_next(ProviderAdminErrorKind::Unavailable);
+    assert!(ops.cooldown(&context("cool"), &id).await.is_err());
+    assert!(
+        ops.states().await[id.as_str()]
+            .cooldown
+            .as_ref()
+            .unwrap()
+            .started_at
+            .is_none()
+    );
+    assert!(
+        !store
+            .load_account_record(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .enabled
+    );
+    ops.confirm_logout(&id).await.unwrap();
+    assert!(
+        ops.states().await[id.as_str()]
+            .cooldown
+            .as_ref()
+            .unwrap()
+            .started_at
+            .is_some()
+    );
+    assert!(ops.confirm_logout(&id).await.is_err());
+}
+
+#[tokio::test]
 async fn protected_renewal_rejects_identity_change_before_commit() {
     let events = events();
     let provider = FakeProviderAdmin::new("openai", events.clone());

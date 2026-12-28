@@ -1566,8 +1566,8 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 | `GET` | `/api/admin/accounts/models/catalog` | `accountId` | 读取指定账号的完整 Codex 原生模型目录，返回 `{ modelCount, observedAt, catalog }` |
 | `POST` | `/api/admin/accounts/models/refresh` | `{ accountId }` | 强制拉取最新模型并覆盖缓存，响应结构与模型目录查询相同 |
 | `GET` | `/api/admin/accounts/connection-test` | `accountId`、`modelId` | 通过 SSE 返回实时连接测试事件，不作为业务 Responses 用量记录 |
-| `POST` | `/api/admin/accounts/oauth/start` | `{ provider, name, accountId?, outboundProxyId? }` | 为支持登录的 Provider 创建 flow；`accountId` 表示重新授权 |
-| `POST` | `/api/admin/accounts/oauth/complete` | `{ provider, flowId, callbackUrl, settings?, requireSameIdentity? }` | 消费 OAuth callback；首次授权可附带账号设置，重新授权保留原设置。管理页默认对 OpenAI 续授权传 `requireSameIdentity: true`，拒绝 Provider 标识的身份替换，省略时兼容原换号行为 |
+| `POST` | `/api/admin/accounts/oauth/start` | `{ provider, name, accountId?, outboundProxyId?, resumeAfterLogin? }` | 为支持登录的 Provider 创建 flow；`accountId` 表示重新授权。冷却重登见[凭证运营](#凭证运营) |
+| `POST` | `/api/admin/accounts/oauth/complete` | `{ provider, flowId, callbackUrl, settings?, requireSameIdentity?, resumeAccountId? }` | 消费 OAuth callback；首次授权可附带账号设置，普通重新授权保留原设置。管理页默认对 OpenAI 续授权传 `requireSameIdentity: true`，冷却重登始终要求身份一致 |
 | `GET` | `/api/admin/accounts/inspections` | 无 | 读取本实例按账号 ID 索引的巡检与自动续期状态 |
 | `POST` | `/api/admin/accounts/inspections` | `{ accountId, action }` | 操作见[凭证运营](#凭证运营)，返回 true 后重新读取状态 |
 | `GET` / `POST` | `/api/admin/accounts/inspections/rules` | GET 无参数；POST 完整提交下表规则 | 返回当前规则，保存后重新安排已启用的定时巡检 |
@@ -1582,7 +1582,13 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 | `inspect` | 立即检查，不改变账号调度。停用账号跳过定时巡检，允许手动检查和授权后复验。代理停用时均跳过 |
 | `enable_recovery` / `pause_recovery` | 独立开启或暂停异常后的自动续期。启用要求账号有刷新令牌 |
 | `resume_budget` | 恢复已耗尽的续期预算，不启用开关、不立即续期，保留原冷却且至少等待一次基础冷却 |
+| `cooldown` | 停用账号，暂停巡检与续期，向 ChatGPT 请求退出所有设备。上游未确认时返回错误，账号仍停用，重新读取状态后核对设备 |
+| `confirm_logout` | 仅供管理员在 ChatGPT 手动退出所有设备后确认，不再次请求上游 |
 | `remove` | 移除本地巡检状态、排期与历史，保留账号及其凭据和调度配置 |
+
+账号冷却与续期失败的退避独立。`cooldown` 为 `null` 时未冷却，`cooldown.startedAt` 为空时等待退出确认，确认后返回 UTC 起点。冷却没有自动到期时间，期间不能移出巡检或直接启用。设备退出请求不转发浏览器 Cookie，只有 HTTP 204 或 HTTP 200 且 JSON 中 `success` 为真才自动开始计时。
+
+启动时调用 `oauth/start`，传 `provider: "openai"`、原 `accountId`、`name`、`resumeAfterLogin: true` 和指定的已启用 `outboundProxyId`。先在停用状态下绑定代理，取消或失败不回退到原出口。完成时通过 `oauth/complete` 传原账号的 `resumeAccountId`、`provider`、`flowId` 和 `callbackUrl`，不传导入设置。仅同一管理员最新启动的流程可恢复该账号；服务重启后需重新发起。登录身份和工作区必须匹配，模型目录复验通过才启用调度并恢复原巡检策略。授权已保存但复验失败时可在本次流程中重新提交复验。
 
 | 规则字段 | 取值 | 默认 |
 | --- | --- | --- |

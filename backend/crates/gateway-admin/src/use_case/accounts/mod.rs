@@ -76,6 +76,8 @@ pub trait AccountsService: Send + Sync {
         account_ids: Vec<ProviderAccountId>,
     ) -> Result<AccountExportBundle, AdminError>;
 
+    async fn logout_all(&self, account_id: &ProviderAccountId) -> Result<(), AdminError>;
+
     async fn probe_credential(
         &self,
         account_id: &ProviderAccountId,
@@ -863,6 +865,14 @@ impl AccountsService for DefaultAccountsService {
             .probe_credential(account_id)
             .await
             .map_err(|e| map_provider_error(e, "credential inspection"))
+    }
+
+    async fn logout_all(&self, account_id: &ProviderAccountId) -> Result<(), AdminError> {
+        let (_, provider) = self.provider_for_account(account_id).await?;
+        provider
+            .logout_all(account_id)
+            .await
+            .map_err(|e| map_provider_error(e, "account logout"))
     }
 
     async fn refresh_inspected(

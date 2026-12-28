@@ -27,6 +27,8 @@ struct Action {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Operation {
+    Cooldown,
+    ConfirmLogout,
     Enable,
     Pause,
     Inspect,
@@ -45,7 +47,7 @@ async fn list<S: SessionState + Send + Sync>(
 }
 
 async fn update<S: SessionState + Send + Sync>(
-    _auth: AdminAuth,
+    auth: AdminAuth,
     State(state): State<S>,
     AdminJson(input): AdminJson<Action>,
 ) -> Result<impl IntoResponse, AdminError> {
@@ -56,6 +58,8 @@ async fn update<S: SessionState + Send + Sync>(
     .map_err(map_wire_error)?;
     let ops = state.admin_services().credential_ops();
     match input.action {
+        Operation::Cooldown => ops.cooldown(&auth.context().mutation_context(), &id).await,
+        Operation::ConfirmLogout => ops.confirm_logout(&id).await,
         Operation::Enable => ops.configure(&id, true).await,
         Operation::Pause => ops.configure(&id, false).await,
         Operation::Inspect => ops.inspect(&id, true).await,

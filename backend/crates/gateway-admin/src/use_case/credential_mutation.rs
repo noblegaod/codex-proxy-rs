@@ -159,11 +159,18 @@ pub(super) async fn pending_authorization(
     let mut proxy_id = None;
     let target = match &command.reauthorization {
         Some(account_id) => {
-            proxy = required_credential(accounts, provider_kind, account_id, resource)
+            let account = required_credential(accounts, provider_kind, account_id, resource)
                 .await?
-                .credential
-                .effective_outbound_proxy()
-                .cloned();
+                .credential;
+            proxy = account.effective_outbound_proxy().cloned();
+            if let Some(crate::model::proxies::AccountProxySelection::Saved(id)) =
+                &command.outbound_proxy
+            {
+                if account.outbound_proxy_id.as_ref() != Some(id) || proxy.is_none() {
+                    return Err(AdminError::conflict("指定代理已变更或停用，请重新选择"));
+                }
+                proxy_id = Some(id.clone());
+            }
             AuthorizationMutationTarget::Reauthorize {
                 account_id: account_id.clone(),
             }

@@ -616,6 +616,11 @@ impl ProviderAdmin for FakeProviderAdmin {
         )
     }
 
+    async fn logout_all(&self, _: &ProviderAccountId) -> Result<(), ProviderAdminError> {
+        self.record("provider.logout_all");
+        self.require_available()
+    }
+
     async fn probe_credential(
         &self,
         _: &ProviderAccountId,
@@ -1127,11 +1132,23 @@ impl AccountStore for FakeAccountStore {
                 self.insert_new_credential(&credential);
                 (credential.account_id, None, CredentialChange::Created)
             }
-            AuthorizationCredentialCommit::Reauthorize(credential) => (
-                credential.account_id,
-                Some(revision(credential.expected_credential_revision.get() + 1)),
-                CredentialChange::Updated,
-            ),
+            AuthorizationCredentialCommit::Reauthorize(credential) => {
+                let revision = revision(credential.expected_credential_revision.get() + 1);
+                if let Some(account) = self
+                    .accounts
+                    .lock()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|a| a.id == credential.account_id.as_str())
+                {
+                    account.credential_revision = revision;
+                }
+                (
+                    credential.account_id,
+                    Some(revision),
+                    CredentialChange::Updated,
+                )
+            }
         };
         let result = CredentialMutationResult {
             config_revision: revision(2),

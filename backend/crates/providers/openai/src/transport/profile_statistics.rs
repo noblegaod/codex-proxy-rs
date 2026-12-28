@@ -161,6 +161,33 @@ struct MetadataWire {
 }
 
 impl CodexBackendClient {
+    /// 全设备退出只向官方账号接口提交一次，不经过自定义模型地址和 404 回退
+    pub async fn logout_all(
+        &self,
+        mut context: CodexRequestContext<'_>,
+    ) -> CodexClientResult<bool> {
+        context.cookie_header = None;
+        let response = self
+            .client
+            .post(format!("{}/accounts/logout_all", self.official_base_url))
+            .headers(self.account_request_headers(context)?)
+            .header(reqwest::header::CONTENT_LENGTH, 0)
+            .timeout(std::time::Duration::from_secs(20))
+            .send()
+            .await?;
+        if response.status() == StatusCode::NO_CONTENT {
+            return Ok(true);
+        }
+        if response.status() != StatusCode::OK {
+            return Ok(false);
+        }
+        let body =
+            read_capped_response_body(response, MAX_CODEX_PROFILE_STATISTICS_BODY_BYTES).await?;
+        Ok(!body.limit_exceeded()
+            && serde_json::from_str::<serde_json::Value>(&body.into_string())
+                .is_ok_and(|value| value["success"] == true))
+    }
+
     pub async fn fetch_profile_statistics(
         &self,
         context: CodexRequestContext<'_>,

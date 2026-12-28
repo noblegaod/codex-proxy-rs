@@ -524,6 +524,13 @@ impl CodexOAuthAdminService {
             .map_or(pending.mutation.outbound_proxy(), |current| {
                 current.account.outbound_proxy()
             });
+        // 指定代理重登不能在授权窗口期间切到其他出口或回退直连
+        if current.is_some()
+            && pending.mutation.outbound_proxy_id().is_some()
+            && (proxy.is_none() || proxy != pending.mutation.outbound_proxy())
+        {
+            return Err(CodexOAuthAdminError::Conflict);
+        }
         let (code, callback_state) = callback_parts(callback_url)?;
         if !constant_time_equal(
             pending.state.expose_secret().as_bytes(),

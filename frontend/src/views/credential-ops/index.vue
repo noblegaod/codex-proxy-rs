@@ -10,7 +10,9 @@ import { useAccountGroupCatalog } from '@/composables/useAccountGroupCatalog'
 import { notification } from '@/plugins/notification'
 import AccountCreateModal from '../accounts/components/account-create-modal/index.vue'
 import AccountStatusBadge from '../accounts/components/account-status-badge/index.vue'
+import { useStatusClock } from '../accounts/components/account-status-badge/useStatusClock'
 
+import CredentialRelogin from './CredentialRelogin.vue'
 import { requiresAuthorization } from './renewal'
 import Sub2ApiImport from './Sub2ApiImport.vue'
 
@@ -63,7 +65,35 @@ const ruleFields = computed(() => [
     max: 16,
   },
 ] as const)
-const confirmation = shallowRef<{ account: Account, action: 'resume_budget' | 'remove' }>()
+const now = useStatusClock()
+const loginAccount = shallowRef<Account>()
+const confirmText = computed(() => ({
+  resume_budget: [
+    t('navigation.ops.resume'),
+    t('navigation.ops.resumeHint'),
+  ],
+  remove: [
+    t('navigation.ops.remove'),
+    t('navigation.ops.removeHint'),
+  ],
+  cooldown: [
+    t('navigation.ops.cool'),
+    t('navigation.ops.coolHint'),
+  ],
+  confirm_logout: [
+    t('navigation.ops.confirmLogout'),
+    t('navigation.ops.confirmLogoutHint'),
+  ],
+}))
+const confirmation = shallowRef<{ account: Account, action: keyof typeof confirmText.value }>()
+function elapsed(since: string) {
+  const seconds = Math.max(0, Math.floor((now.value.getTime() - Date.parse(since)) / 1000))
+  return [
+    Math.floor(seconds / 3600),
+    Math.floor(seconds / 60) % 60,
+    seconds % 60,
+  ].map(n => String(n).padStart(2, '0')).join(':')
+}
 const historyId = shallowRef('')
 const controller = new AbortController()
 let generation = 0
@@ -73,7 +103,7 @@ const filter = shallowRef(loginOnly.value ? 'all' : 'managed')
 const loginCount = computed(() => accounts.value.filter(requiresAuthorization).length)
 function needsAttention(a: Account) {
   const state = states.value[a.id]
-  return a.status === 'error' || state?.recovery.exhausted || (a.enabled && (a.outboundProxySummary?.enabled === false
+  return !!state?.cooldown || a.status === 'error' || state?.recovery.exhausted || (a.enabled && (a.outboundProxySummary?.enabled === false
     || state?.history[0]?.result === 'forbidden' || (state?.failures ?? 0) >= (rules.value?.failureThreshold ?? 2)))
 }
 function healthy(a: Account) {
@@ -141,7 +171,7 @@ const rows = computed(() => accounts.value.filter((a) => {
     return false
   if (filter.value === 'attention' && !needsAttention(a))
     return false
-  if (filter.value === 'paused' && state?.enabled)
+  if (filter.value === 'paused' && state?.enabled && !state.cooldown)
     return false
   return [
     a.id,
@@ -327,6 +357,8 @@ async function perform(a: Account, action: InspectionAction | 'refresh') {
   }
   catch {
     // 请求层已展示错误，仍须读取操作后的凭据状态
+    if (action === 'cooldown')
+      confirmation.value = undefined
   }
   finally {
     if (!controller.signal.aborted)
@@ -338,7 +370,7 @@ async function perform(a: Account, action: InspectionAction | 'refresh') {
 onMounted(() => {
   void load()
   timer = setInterval(() => {
-    if (!document.hidden && !busy.value && !loading.value)
+    if (!document.hidden && !busy.value && !loading.value && !loginAccount.value)
       void load(true)
   }, 30_000)
 })
@@ -441,7 +473,7 @@ onScopeDispose(() => {
                 <div v-if="a.outboundProxySummary?.enabled === false" class="text-z-xs text-z-warning-text">
                   {{ t('navigation.ops.proxyHint') }}
                 </div>
-                <div v-else-if="!a.enabled" class="text-z-xs text-z-text-secondary">
+                <div v-else-if="!a.enabled && !states[a.id]?.cooldown" class="text-z-xs text-z-text-secondary">
                   {{ t('navigation.ops.manualHint') }}
                 </div>
                 <div v-if="requiresAuthorization(a)" class="text-z-xs text-z-error-text">
@@ -458,7 +490,16 @@ onScopeDispose(() => {
                 </div>
               </td>
               <td class="px-3">
-                <div v-if="states[a.id]" class="grid gap-1">
+                <div v-if="states[a.id]?.cooldown" class="text-z-sm text-z-warning-text">
+                  <template v-if="states[a.id].cooldown?.startedAt">
+                    <strong class="tabular-nums">{{ t('navigation.ops.cooling') }} · {{ elapsed(states[a.id].cooldown!.startedAt!) }}</strong>
+                    <div class="text-z-xs text-z-text-secondary">
+                      {{ time(states[a.id].cooldown?.startedAt) }}
+                    </div>
+                  </template>
+                  <span v-else>{{ t('navigation.ops.logoutPending') }}</span>
+                </div>
+                <div v-else-if="states[a.id]" class="grid gap-1">
                   <div class="flex items-center gap-2">
                     <ZSwitch :model-value="!!states[a.id]?.enabled" :aria-label="`${a.name} ${t('navigation.ops.auto')}`" :disabled="!!busy || failed" @update:model-value="perform(a, $event ? 'enable' : 'pause')" />
                     {{ t('navigation.ops.auto') }}
@@ -481,7 +522,8 @@ onScopeDispose(() => {
                 <span class="text-z-xs text-z-text-secondary">{{ t('navigation.ops.next') }} · {{ states[a.id]?.pending ? t('navigation.ops.pending') : time(states[a.id]?.nextAt) }}</span>
               </td>
               <td class="px-3">
-                <template v-if="states[a.id]">
+                <span v-if="states[a.id]?.cooldown" class="text-z-text-secondary">{{ t('navigation.ops.opsPaused') }}</span>
+                <template v-else-if="states[a.id]">
                   <div :class="{ 'text-z-error-text': states[a.id].recovery.exhausted }">
                     {{ recoveryLabel(a) }}
                   </div>
@@ -498,7 +540,18 @@ onScopeDispose(() => {
                 <ZButton v-if="!states[a.id]" size="small" type="primary" :disabled="!!busy || failed" @click="perform(a, 'enable')">
                   {{ t('navigation.ops.addExisting') }}
                 </ZButton>
+                <template v-else-if="states[a.id].cooldown">
+                  <ZButton v-if="states[a.id].cooldown?.startedAt" size="small" type="primary" :disabled="!!busy || failed" @click="loginAccount = a">
+                    {{ t('navigation.ops.restart') }}
+                  </ZButton>
+                  <ZButton v-else size="small" :disabled="!!busy || failed" @click="confirmation = { account: a, action: 'confirm_logout' }">
+                    {{ t('navigation.ops.confirmLogout') }}
+                  </ZButton>
+                </template>
                 <div v-else class="flex max-w-80 flex-wrap items-center gap-1">
+                  <ZButton v-if="a.provider === 'openai'" size="small" :disabled="!!busy || failed" @click="confirmation = { account: a, action: 'cooldown' }">
+                    {{ t('navigation.ops.cool') }}
+                  </ZButton>
                   <ZButton size="small" :loading="busy === a.id" :disabled="!!busy || failed" @click="perform(a, 'inspect')">
                     {{ t('navigation.ops.inspect') }}
                   </ZButton>
@@ -525,13 +578,14 @@ onScopeDispose(() => {
       </p>
     </ZCard>
     <AccountCreateModal ref="modal" :groups="groups" :groups-loading="groupsLoading" :reload="load" />
-    <ZDialog v-if="confirmation" :model-value="true" :title="confirmation.account.name" :description="confirmation.action === 'remove' ? t('navigation.ops.removeHint') : t('navigation.ops.resumeHint')" width="28rem" @update:model-value="!busy && (confirmation = undefined)">
+    <CredentialRelogin v-if="loginAccount" :account="loginAccount" @close="loginAccount = undefined; load(true)" />
+    <ZDialog v-if="confirmation" :model-value="true" :title="confirmation.account.name" :description="confirmText[confirmation.action][1]" width="28rem" @update:model-value="!busy && (confirmation = undefined)">
       <template #footer>
         <ZButton :disabled="!!busy" @click="confirmation = undefined">
           {{ t('common.actions.cancel') }}
         </ZButton>
         <ZButton type="primary" :loading="!!busy" @click="perform(confirmation.account, confirmation.action)">
-          {{ confirmation.action === 'remove' ? t('navigation.ops.remove') : t('navigation.ops.resume') }}
+          {{ confirmText[confirmation.action][0] }}
         </ZButton>
       </template>
     </ZDialog>

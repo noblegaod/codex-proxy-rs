@@ -19,6 +19,43 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 const OVERSIZED_BODY_ERROR: &str = "upstream usage response exceeded the body limit";
 
 #[tokio::test]
+async fn logout_all_uses_only_the_official_endpoint_once_and_does_not_forward_cookies() {
+    let official = MockServer::start().await;
+    let custom = MockServer::start().await;
+    let client =
+        client(&custom.uri()).with_official_base_url(format!("{}/backend-api", official.uri()));
+    for (status, body, accepted) in [
+        (200, r#"{"success":true}"#, true),
+        (204, "", true),
+        (200, r#"{"success":false}"#, false),
+        (200, "<html>login</html>", false),
+        (401, "", false),
+        (403, "", false),
+    ] {
+        official.reset().await;
+        Mock::given(method("POST"))
+            .and(path("/backend-api/accounts/logout_all"))
+            .and(wiremock::matchers::header("chatgpt-account-id", "acct_123"))
+            .and(wiremock::matchers::header(
+                "authorization",
+                context().authorization,
+            ))
+            .respond_with(ResponseTemplate::new(status).set_body_string(body))
+            .expect(1)
+            .mount(&official)
+            .await;
+        let mut ctx = context();
+        ctx.cookie_header = Some("unrelated=test");
+        assert_eq!(client.logout_all(ctx).await.unwrap(), accepted);
+        let sent = official.received_requests().await.unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].body.is_empty());
+        assert!(!sent[0].headers.contains_key("cookie"));
+    }
+    assert!(custom.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn exact_limit_success_body_should_be_accepted() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

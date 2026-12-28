@@ -539,6 +539,10 @@ pub trait ProviderAdmin: Send + Sync {
         Err(ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))
     }
 
+    async fn logout_all(&self, _id: &ProviderAccountId) -> Result<(), ProviderAdminError> {
+        Err(ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))
+    }
+
     async fn probe_credential(
         &self,
         _account_id: &ProviderAccountId,

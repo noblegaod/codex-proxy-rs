@@ -150,6 +150,32 @@ impl CodexCredentialProfileService {
         .with_request_profile(profile))
     }
 
+    pub(crate) async fn logout_all(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<bool, CodexProfileStatisticsError> {
+        let (authorization, upstream_account_id, account) =
+            self.account_authentication(account_id).await?;
+        if account.authentication_kind() != super::CODEX_AUTHENTICATION_KIND_OAUTH
+            || account.enabled()
+        {
+            return Err(CodexProfileStatisticsError::InvalidCredentialData);
+        }
+        let request_id = format!("logout_{}", Uuid::now_v7().simple());
+        self.global_profile_client()
+            .await?
+            .for_account(&account)
+            .map_err(map_client_error)?
+            .logout_all(CodexRequestContext::auxiliary(
+                authorization.expose_secret(),
+                upstream_account_id.as_deref(),
+                &request_id,
+                None,
+            ))
+            .await
+            .map_err(map_client_error)
+    }
+
     /// 订阅只按需读取；不缓存、不刷新凭据，也不更新额度状态
     pub async fn subscription(
         &self,

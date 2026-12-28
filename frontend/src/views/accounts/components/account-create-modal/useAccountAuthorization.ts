@@ -60,7 +60,7 @@ export function useAccountAuthorization(onComplete: (id: string) => Promise<void
   const status = shallowRef<Status>('idle')
   const callback = shallowRef('')
   const allowReplacement = shallowRef(false)
-  let context: { provider: string, settings?: AccountImportSettings, renewal: boolean } | undefined
+  let context: { provider: string, settings?: AccountImportSettings, renewal: boolean, resumeAccountId?: string } | undefined
   const busy = computed(() => status.value === 'starting' || status.value === 'completing')
   const view = computed<AccountAuthorizationView>(() => ({
     flow: flow.value,
@@ -115,6 +115,7 @@ export function useAccountAuthorization(onComplete: (id: string) => Promise<void
         provider: request.start.provider,
         settings: request.settings,
         renewal: Boolean(request.start.accountId),
+        resumeAccountId: request.start.resumeAfterLogin ? request.start.accountId : undefined,
       }
       flow.value = result
       status.value = expired()
@@ -161,6 +162,7 @@ export function useAccountAuthorization(onComplete: (id: string) => Promise<void
     try {
       const result = await completeAccountOAuth({
         provider: context.provider,
+        resumeAccountId: context.resumeAccountId,
         settings: context.settings,
         requireSameIdentity: context.renewal && context.provider === 'openai'
           ? !allowReplacement.value
