@@ -5,7 +5,6 @@ import type { UsageErrorOrigin, UsageRecordStatus } from '@/api'
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import { getUsageRecords } from '@/api'
 import { useStablePagedQuery } from '@/composables/useStablePagedQuery'
-import { withMinimumDuration } from '@/utils/operation'
 import { useUsageInsights } from './useUsageInsights'
 
 interface UseUsageRecordsTableOptions {
@@ -40,6 +39,7 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   const providerQuery = shallowRef('')
   let tableParams = snapshot()
   const table = useStablePagedQuery({
+    tableId: 'usage-records',
     initialPageSize: 10,
     load: (pagination, requestOptions) => getUsageRecords({
       ...pagination,
@@ -47,7 +47,6 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
     }, requestOptions),
   })
   const { currentPage, pageSize, loading, items: records, total: totalRecords } = table
-  const refreshingList = shallowRef(false)
   const scopedParams = () => ({
     ...options.timeRangeParams.value,
     ...(providerQuery.value
@@ -94,15 +93,16 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   }
 
   async function refreshUsageRecords() {
-    if (refreshingList.value || loading.value)
-      return
-    refreshingList.value = true
-    try {
-      await withMinimumDuration(reloadLatestTable)
-    }
-    finally {
-      refreshingList.value = false
-    }
+    if (filterChanged())
+      return reloadLatestTable()
+
+    const previous = tableParams
+    const latest = snapshot()
+    tableParams = latest
+    const refreshed = await table.execute(currentPage.value, { background: true })
+    // 刷新失败后翻页仍沿用原时间范围，已接管查询的筛选或翻页不回退。
+    if (!refreshed && !loading.value && tableParams === latest)
+      tableParams = previous
   }
 
   function handlePageChange(nextPage: number) {
@@ -154,7 +154,6 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
     loading,
     records,
     ...insights,
-    refreshingList,
     loadUsageRecords,
     refreshUsageRecords,
     handlePageChange,

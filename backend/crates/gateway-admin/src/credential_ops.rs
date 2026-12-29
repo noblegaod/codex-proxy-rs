@@ -913,6 +913,7 @@ fn scheduling(id: &ProviderAccountId, enabled: bool) -> BatchUpdateAccounts {
     BatchUpdateAccounts {
         account_ids: vec![id.to_string()],
         enabled: Some(enabled),
+        rpm_limit: None,
         quota_settings: None,
         auto_use_quota_credits: None,
         concurrency_limit: None,

@@ -1,4 +1,4 @@
-//! GenAI API Key 上游仅使用公开模型路径，不携带 Cloud Code 身份和封套
+//! GenAI API Key 上游仅使用公开模型路径，不携带 OAuth 资源身份
 
 use super::{
     Catalog, Model,
@@ -24,10 +24,6 @@ pub(crate) struct GenAiClient {
 }
 
 impl GenAiClient {
-    pub(crate) fn new(base_url: Url, proxy: Option<&OutboundProxy>) -> Result<Self, ProviderError> {
-        Ok(Self::with_client(base_url, Self::build_client(proxy)?))
-    }
-
     pub(super) fn build_client(proxy: Option<&OutboundProxy>) -> Result<Client, ProviderError> {
         gateway_egress::http_client(proxy)
             .map_err(|e| unsent(Kind::ProviderInfrastructureUnavailable).with_source(e))?
@@ -112,7 +108,7 @@ impl GenAiClient {
             next = page.next_page_token.filter(|token| !token.is_empty());
             let Some(token) = &next else {
                 return Ok(Catalog {
-                    project: None,
+                    route: Default::default(),
                     models,
                     metadata: Default::default(),
                 });

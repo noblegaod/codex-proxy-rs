@@ -1,12 +1,15 @@
 //! Codex credential 领域导出
 
+mod account_request;
 mod admin;
 mod affinity;
 mod api_key;
 mod catalog;
 mod codec;
 mod cookie;
+mod devices;
 mod eligibility;
+pub(crate) use devices::CodexCredentialDevicesService;
 mod oauth;
 mod profile_statistics;
 mod quota;
@@ -28,7 +31,7 @@ pub(crate) use affinity::{
     derive_live_session_affinity, derive_messages_session_affinity, derive_turn_alias,
     opaque_affinity_key, root_session_affinity, session_affinity_with_headers,
 };
-pub(crate) use eligibility::CodexSelectionModel;
+pub(crate) use eligibility::{CodexSelectionModel, MediaAccess};
 pub(crate) use oauth::oauth_owner_ref;
 pub(crate) use types::parse_access_token_expiration;
 
@@ -76,8 +79,8 @@ pub use refresh::{
 };
 pub use repository::{CodexCredentialRepository, CredentialRepositoryError};
 pub use selector::{
-    CodexAccountFailure, CodexCredentialLease, CodexCredentialSelector, CredentialSelectionError,
-    SelectCodexCredential,
+    CloudflareCookieSnapshot, CodexAccountFailure, CodexCredentialLease, CodexCredentialSelector,
+    CredentialSelectionError, SelectCodexCredential,
 };
 pub(crate) use selector::{
     CodexCyberPolicyScope, GenerationConstraints, SelectCodexProviderEndpointCredential,
@@ -86,7 +89,7 @@ pub use transport::ResponsesTransport;
 pub use types::{
     CODEX_AUTHENTICATION_KIND_OAUTH, CodexAccountProfile, CodexCookie, CodexCookieCaptureOutcome,
     CodexCredentialData, CodexCredentialPrincipal, CodexOAuthCredentialData, CodexOAuthSecret,
-    RuntimeCodexCookie, UpsertCodexCookie,
+    RuntimeCodexCookie,
 };
 
 mod diagnostics;

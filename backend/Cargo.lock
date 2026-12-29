@@ -1764,6 +1764,7 @@ dependencies = [
 name = "gateway-api"
 version = "0.1.0"
 dependencies = [
+ "async-stream",
  "async-trait",
  "axum",
  "base64 0.23.1",
@@ -1780,6 +1781,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "multer",
  "regex",
  "secrecy",
  "serde",
@@ -1814,6 +1816,7 @@ dependencies = [
  "gateway-protocol",
  "http",
  "http-body-util",
+ "indexmap",
  "regex-automata",
  "semver",
  "serde",
@@ -1932,11 +1935,13 @@ name = "gateway-plugin-sdk"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "bytes",
  "semver",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

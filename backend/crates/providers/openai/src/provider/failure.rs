@@ -217,7 +217,7 @@ impl ReplayBoundary {
 }
 
 pub(super) struct OpenAiFailureContext<'a> {
-    pub(super) authentication: &'a crate::credential::CodexRuntimeAuthentication,
+    pub(super) lease: &'a crate::credential::CodexCredentialLease,
     pub(super) client: &'a CodexBackendClient,
     pub(super) selector: &'a CodexCredentialSelector,
     pub(super) quota: &'a Arc<CodexCredentialQuotaService>,
@@ -416,7 +416,8 @@ pub(super) async fn apply_failure(
             .selector
             .record_failure(
                 account,
-                context.authentication,
+                context.lease.authentication(),
+                context.lease.cloudflare_cookies(),
                 account_failure,
                 failure.error_message.clone(),
             )
@@ -438,6 +439,7 @@ pub(super) async fn apply_failure(
             .selector
             .capture_response_cookies(
                 account,
+                context.lease.cloudflare_cookies(),
                 failure
                     .response_origin
                     .as_ref()
@@ -819,7 +821,7 @@ pub(super) fn locked_session_error(mut error: ProviderError) -> ProviderError {
 /// 只投影客户端响应；真实上游分类、发送状态和错误正文继续用于隔离与记账
 pub(super) fn continuation_recovery_error(
     mut error: ProviderError,
-    request: &CodexResponsesRequest,
+    has_previous_response: bool,
     replay_boundary: ReplayBoundary,
     locked: bool,
 ) -> ProviderError {
@@ -830,7 +832,7 @@ pub(super) fn continuation_recovery_error(
             error.with_retry_prohibited()
         };
     }
-    if request.previous_response_id().is_none()
+    if !has_previous_response
         || !error.replay_is_safe()
         || error.send_state() == UpstreamSendState::Ambiguous
         || !replay_boundary.permits_provider_proof()
@@ -925,7 +927,6 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
         }
         CredentialSelectionError::Store(_) => Some("account_store_unavailable"),
         CredentialSelectionError::Coordinator(_) => Some("account_coordinator_unavailable"),
-        CredentialSelectionError::CookiePolicy(_) => Some("account_cookie_policy_rejected"),
         CredentialSelectionError::PolicyUnavailable => Some("account_policy_unavailable"),
         CredentialSelectionError::PolicyFiltered => Some("account_policy_filtered"),
         _ => None,
@@ -944,6 +945,10 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
         }
         CredentialSelectionError::SessionBound(error) => {
             selection_failure(error).with_retry_prohibited()
+        }
+        CredentialSelectionError::AdmissionUnavailable(_) => {
+            return provider_error(ProviderErrorKind::ProviderInfrastructureUnavailable, UpstreamSendState::NotSent)
+                .with_retry_prohibited();
         }
         CredentialSelectionError::QueueRejected(error) => {
             provider_error(error.provider_kind(), UpstreamSendState::NotSent)
@@ -1012,11 +1017,17 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
             Some("websocket_account_unavailable".to_owned()),
             None,
         )),
-        CredentialSelectionError::QuotaExhausted => provider_error(
-            ProviderErrorKind::AccountPoolQuotaExhausted,
-            UpstreamSendState::NotSent,
-        )
-        .with_diagnostic(ProviderDiagnostic::new("网关可选账号的额度均已用完")),
+        CredentialSelectionError::QuotaExhausted { reset_at } => {
+            let error = provider_error(
+                ProviderErrorKind::AccountPoolQuotaExhausted,
+                UpstreamSendState::NotSent,
+            )
+            .with_diagnostic(ProviderDiagnostic::new("网关可选账号的额度均已用完"));
+            match reset_at {
+                Some(at) => error.with_quota_reset_at(*at),
+                None => error,
+            }
+        }
         CredentialSelectionError::AccountSnapshotChanged => provider_error(
             ProviderErrorKind::ProviderInfrastructureUnavailable,
             UpstreamSendState::NotSent,
@@ -1028,8 +1039,7 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
         CredentialSelectionError::InvalidCredential(_)
         | CredentialSelectionError::RevisionConflict(_)
         | CredentialSelectionError::Store(_)
-        | CredentialSelectionError::Coordinator(_)
-        | CredentialSelectionError::CookiePolicy(_) => provider_error(
+        | CredentialSelectionError::Coordinator(_) => provider_error(
             ProviderErrorKind::ProviderInfrastructureUnavailable,
             UpstreamSendState::NotSent,
         ),

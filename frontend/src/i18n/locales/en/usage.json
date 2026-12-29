@@ -90,7 +90,6 @@
       "allSources": "All sources",
       "requestDetailType": "Request detail type",
       "label": "Usage record filters and actions",
-      "refreshUsageHistory": "Refresh usage history",
       "keyName": "Key name",
       "account": "Account",
       "fieldLabel": "Request detail filter field",
@@ -307,7 +306,7 @@
     },
     "error": {
       "noDetails": "No detailed error message was recorded",
-      "noAvailableProvider": "No upstream provider is available for this request.",
+      "noAvailableProvider": "No upstream provider is available for this request",
       "processInterrupted": "The gateway did not record how the request ended",
       "requestTrackingLost": "The gateway lost track of the request before its outcome was recorded",
       "requestLimited": "Request limited",

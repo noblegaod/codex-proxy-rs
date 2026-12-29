@@ -46,6 +46,7 @@ impl LiveRequest {
         request: &PendingStartExecution,
         id: &ModelRequestId,
         started_at: SystemTime,
+        draining: crate::lifecycle::CancellationToken,
     ) -> Self {
         let client = &request.client;
         let actor = match &request.operation {
@@ -62,8 +63,14 @@ impl LiveRequest {
             _ => None,
         };
         Self {
-            key_wait: ConcurrencyWaitBudget::default(),
-            account_wait: ConcurrencyWaitBudget::default(),
+            key_wait: ConcurrencyWaitBudget::new(
+                Some(draining.clone()),
+                client.snapshot.revision().get(),
+            ),
+            account_wait: ConcurrencyWaitBudget::new(
+                Some(draining),
+                client.snapshot.revision().get(),
+            ),
             row: Mutex::new(LiveRequestSnapshot {
                 id: id.as_str().to_owned(),
                 started_at,

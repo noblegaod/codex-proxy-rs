@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gateway_core::account::{
-    AccountCapacitySnapshot, AccountEligibilityPolicy, AccountSelectionPolicy, CredentialRevision,
-    ProviderAccountId,
+    AccountCapacitySnapshot, AccountEligibilityPolicy, AccountRelation, AccountSelectionPolicy,
+    CredentialRevision, ProviderAccountId,
 };
 use gateway_core::engine::policy::RequestPolicyContext;
 use gateway_core::policy::ClientApiKeyId;
@@ -82,13 +82,30 @@ impl fmt::Debug for GrokSessionBinding {
     }
 }
 
-/// 下游租户与显式会话共同派生的账号亲和键
+/// 下游租户与会话标识或对话开头共同派生的账号亲和键
 #[derive(Clone, PartialEq, Eq)]
-pub struct GrokSessionAffinityKey([u8; 32]);
+pub struct GrokSessionAffinityKey {
+    digest: [u8; 32],
+    explicit: bool,
+}
 
 impl GrokSessionAffinityKey {
-    pub(crate) const fn from_digest(digest: [u8; 32]) -> Self {
-        Self(digest)
+    pub(super) const fn from_session(digest: [u8; 32]) -> Self {
+        Self {
+            digest,
+            explicit: true,
+        }
+    }
+
+    pub(super) const fn from_content(digest: [u8; 32]) -> Self {
+        Self {
+            digest,
+            explicit: false,
+        }
+    }
+
+    pub(crate) const fn is_explicit(&self) -> bool {
+        self.explicit
     }
 
     pub(crate) fn store_key(
@@ -98,7 +115,7 @@ impl GrokSessionAffinityKey {
         gateway_core::provider_ports::ProviderStoreError,
     > {
         gateway_core::provider_ports::ProviderSessionAffinityKey::try_new(
-            self.0
+            self.digest
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>(),
@@ -126,7 +143,7 @@ pub struct SelectedGrokSession {
     user_id: Option<SecretValue>,
     email: Option<SecretValue>,
     binding: GrokSessionBinding,
-    pub(crate) affinity_account_switched: bool,
+    pub(crate) affinity_relation: AccountRelation,
     allows_account_state_mutation: bool,
     capacity: Option<AccountCapacitySnapshot>,
     _guard: Box<dyn GrokSessionLeaseGuard>,
@@ -163,7 +180,7 @@ impl SelectedGrokSession {
             user_id: Some(user_id),
             email,
             binding,
-            affinity_account_switched: false,
+            affinity_relation: AccountRelation::Unknown,
             allows_account_state_mutation: true,
             capacity: None,
             _guard: Box::new(guard),
@@ -187,7 +204,7 @@ impl SelectedGrokSession {
             user_id: None,
             email: None,
             binding,
-            affinity_account_switched: false,
+            affinity_relation: AccountRelation::Unknown,
             allows_account_state_mutation: true,
             capacity: None,
             _guard: Box::new(()),
@@ -387,7 +404,7 @@ impl GrokSessionSelection {
         self
     }
 
-    /// 附着仅由显式客户端会话派生的账号亲和键
+    /// 保留账号亲和键的来源，供选号时区分显式会话和对话开头
     #[must_use]
     pub fn with_affinity(mut self, affinity: Option<GrokSessionAffinityKey>) -> Self {
         self.affinity = affinity;
@@ -558,6 +575,8 @@ pub trait GrokSessionSelector: Send + Sync {
 /// 不含密钥的选择器失败
 #[derive(Debug, thiserror::Error)]
 pub enum GrokSessionSelectorError {
+    #[error("request authorization revision could not be confirmed")]
+    AdmissionUnavailable(#[source] gateway_core::error::ErrorSource),
     #[error(transparent)]
     QueueRejected(#[from] gateway_core::concurrency::QueueRejection),
     /// 没有会话同时满足模型、状态与排除约束

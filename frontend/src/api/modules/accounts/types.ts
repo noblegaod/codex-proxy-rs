@@ -31,6 +31,8 @@ export interface AccountQuotaWindow {
   usedPercentDisplay: string
   limitReached: boolean
   localUsage?: unknown
+  groupDeniedUntil?: string
+  groupDeniedUntilDisplay?: string
   resetAt: string | null
   resetAtDisplay: string
 }
@@ -190,6 +192,7 @@ export interface Account {
   errorMessage: string | null
   enabled: boolean
   concurrencyLimit: number | null
+  rpmLimit: number | null
   capacity: {
     usedSlots: number | null
     totalSlots: number | null
@@ -238,6 +241,7 @@ export interface AccountCapabilities {
   quota: boolean
   quotaRefresh: boolean
   quotaForecast: boolean
+  devices: boolean
   profile: boolean
   subscription: boolean
   avatar: boolean

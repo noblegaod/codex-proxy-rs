@@ -26,7 +26,9 @@ mod search_history;
 mod search_model_access;
 mod selection_retry;
 mod session_binding;
+mod socket_relay;
 mod timing;
+mod transcription;
 mod transport;
 mod turn_state;
 mod upstream_adapter;
@@ -1201,6 +1203,7 @@ fn wire_profile() -> CodexWireProfileState {
         codex_version: "0.144.0".to_owned(),
         desktop_version: "1.0.0".to_owned(),
         desktop_build: "1".to_owned(),
+        chromium_major: None,
         os_type: "linux".to_owned(),
         os_version: "6.8".to_owned(),
         arch: "x86_64".to_owned(),
@@ -1363,12 +1366,36 @@ fn provider_and_quota_with_runtime_ports(
     Arc<CodexWebSocketPool>,
     Arc<CodexCredentialCatalogService>,
 ) {
+    provider_with_socket_pool(
+        store,
+        (session_affinity, Arc::new(CodexWebSocketPool::default())),
+        base_url,
+        leases,
+        stream_max_retries,
+        cooldowns,
+        policy,
+    )
+}
+
+fn provider_with_socket_pool(
+    store: &Arc<MemoryAccountStore>,
+    (session_affinity, websocket_pool): (Arc<MemorySessionAffinity>, Arc<CodexWebSocketPool>),
+    base_url: String,
+    leases: Arc<TestLeaseCoordinator>,
+    stream_max_retries: u32,
+    cooldowns: Arc<MemoryCooldownPort>,
+    policy: Arc<dyn gateway_core::provider_ports::ProviderRuntimePolicyPort>,
+) -> (
+    Arc<CodexProvider>,
+    Arc<CodexCredentialQuotaService>,
+    Arc<CodexWebSocketPool>,
+    Arc<CodexCredentialCatalogService>,
+) {
     let profile = wire_profile();
     let http = reqwest::Client::builder()
         .no_proxy()
         .build()
         .expect("client");
-    let websocket_pool = Arc::new(CodexWebSocketPool::default());
     let catalog = Arc::new(CodexCredentialCatalogService::new(
         store.repository(),
         profile.clone(),
@@ -1834,9 +1861,25 @@ fn context_with_pricing(
     )
 }
 
+pub(super) fn context_with_session_ttl(ttl: Duration) -> AttemptContext {
+    session_binding::context_with_affinity_policy(
+        "req_affinity_ttl",
+        contract_account_scope(),
+        account_policy().with_session_affinity_ttl(ttl),
+    )
+}
+
 pub(super) fn context_for_request(
     request: RequestAttemptContext,
     cancellation: CancellationToken,
+) -> AttemptContext {
+    context_for_scope(request, cancellation, contract_account_scope())
+}
+
+pub(super) fn context_for_scope(
+    request: RequestAttemptContext,
+    cancellation: CancellationToken,
+    scope: Arc<FrozenAccountScope>,
 ) -> AttemptContext {
     AttemptContext::new(
         request,
@@ -1844,7 +1887,7 @@ pub(super) fn context_for_request(
         SystemTime::now() + Duration::from_secs(30),
         account_policy(),
         AccountAttemptContext::new(BTreeSet::<ProviderAccountId>::new(), None, None)
-            .with_account_scope(contract_account_scope()),
+            .with_account_scope(scope),
         None,
         cancellation,
     )
@@ -2859,6 +2902,8 @@ async fn exhausted_account_pool_returns_usage_limit_before_http_or_websocket_net
         assert_eq!(error.upstream_status(), None);
         let gateway = gateway_core::error::GatewayError::from_provider(&error);
         assert_eq!(gateway.kind().as_str(), "account_pool_quota_exhausted");
+        assert_eq!(gateway.quota_reset_at(), None);
+        assert_eq!(gateway.retry_after(), None);
         assert_eq!(
             gateway.diagnostic().map(|diagnostic| diagnostic.as_str()),
             Some("网关可选账号的额度均已用完")
@@ -7388,11 +7433,270 @@ async fn missing_affinity_continuation_should_require_client_replay_without_an_u
     assert!(requests.is_empty());
 }
 
+fn request_evidence<'a>(snapshot: &'a Value, stage: &str) -> &'a Value {
+    &snapshot["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["stage"] == stage)
+        .unwrap()["data"]
+}
+
+#[tokio::test]
+async fn request_evidence_matches_each_stage_after_normalization() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream"),
+        )
+        .mount(&server)
+        .await;
+
+    // 长文本和嵌套扩展仍须透传，诊断只从实际输入项提取计数
+    let history = json!([
+        {"role":"user", "content":"私有输入\n".repeat(32 * 1024),
+         "extension":[{"nested":"中文/aGVsbG8=".repeat(16 * 1024)}, null, 9007199254740993_u64]},
+        {"type":"message", "role":"assistant", "content":"answer",
+         "prompt_cache_breakpoint":{"mode":"explicit"}},
+        {"type":"function_call_output", "call_id":"test", "output":"private-output"},
+    ]);
+    for (input, messages) in [(json!("private-input"), 1), (json!([]), 0), (history, 2)] {
+        let trace = gateway_core::diagnostics::TraceContext::new("req_evidence");
+        let payload = ProtocolPayload::json_object(
+            "openai",
+            Map::from_iter([
+                ("model".to_owned(), json!("gpt-5.4")),
+                ("input".to_owned(), input.clone()),
+            ]),
+        )
+        .unwrap()
+        .with_context(Map::from_iter([("use_websocket".to_owned(), json!(false))]));
+        let request = RequestAttemptContext::new(
+            ModelRequestId::new("req_evidence").unwrap(),
+            ClientApiKeyId::new("key_openai_contract").unwrap(),
+        )
+        .with_trace(trace.clone());
+        let mut stream = provider_with_base_url(&store, server.uri())
+            .execute(
+                planned_request(
+                    "openai",
+                    Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
+                ),
+                context_for_request(request, CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+        let sent = captured_request_body(server.received_requests().await.unwrap().last().unwrap());
+        let snapshot = trace.snapshot().unwrap();
+        let before = &request_evidence(&snapshot, "provider.request.input")["input"];
+        let after = &request_evidence(&snapshot, "provider.request.outbound")["input"];
+        if input.is_string() {
+            assert_eq!(
+                before,
+                &json!({"items":null, "messages":null, "reasoningItems":null, "firstReasoningIndex":null})
+            );
+            assert_eq!(sent["input"][0]["content"][0]["text"], input);
+        } else {
+            let mut expected = input;
+            if let Some(message) = expected.get_mut(1) {
+                message
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("prompt_cache_breakpoint");
+            }
+            assert_eq!(sent["input"], expected);
+            assert_eq!(before, after);
+        }
+        assert_eq!(
+            after,
+            &json!({
+                "items": sent["input"].as_array().unwrap().len(),
+                "messages": messages, "reasoningItems":0, "firstReasoningIndex":null
+            })
+        );
+    }
+
+    // 换号只移除未引用的加密推理项，诊断分别记录处理前后的实际数量
+    let mut switched_history = (0..50)
+        .map(|index| json!({"role": "user", "content": format!("turn-{index}")}))
+        .collect::<Vec<_>>();
+    switched_history.insert(
+        2,
+        json!({
+            "type": "reasoning",
+            "id": "rs_unreferenced",
+            "summary": [],
+            "encrypted_content": "switched-ciphertext"
+        }),
+    );
+    let switched_input = Value::Array(switched_history);
+    let switched_trace = gateway_core::diagnostics::TraceContext::new("req_switched_evidence");
+    let switched_payload = ProtocolPayload::json_object(
+        "openai",
+        Map::from_iter([
+            ("model".to_owned(), json!("gpt-5.4")),
+            ("input".to_owned(), switched_input.clone()),
+        ]),
+    )
+    .unwrap()
+    .with_context(Map::from_iter([("use_websocket".to_owned(), json!(false))]));
+    let switched_owner = ProviderAccountStateOwner::new(
+        ProviderKind::new("openai").unwrap(),
+        ProviderAccountId::new("acct_previous_owner").unwrap(),
+    );
+    let switched_ctx = AttemptContext::new(
+        RequestAttemptContext::new(
+            ModelRequestId::new("req_switched_evidence").unwrap(),
+            ClientApiKeyId::new("key_openai_contract").unwrap(),
+        )
+        .with_trace(switched_trace.clone()),
+        NonZeroU32::new(1).unwrap(),
+        SystemTime::now() + Duration::from_secs(30),
+        account_policy(),
+        AccountAttemptContext::new(BTreeSet::new(), None, Some(switched_owner))
+            .with_account_scope(contract_account_scope()),
+        None,
+        CancellationToken::new(),
+    );
+    let switched_operation =
+        Operation::Generate(GenerateRequest::from_protocol_payload(switched_payload));
+    let mut stream = provider_with_base_url(&store, server.uri())
+        .execute(planned_request("openai", switched_operation), switched_ctx)
+        .await
+        .unwrap();
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+    }
+    let switched_sent =
+        captured_request_body(server.received_requests().await.unwrap().last().unwrap());
+    assert_eq!(switched_sent["input"].as_array().unwrap().len(), 50);
+    let switched_snapshot = switched_trace.snapshot().unwrap();
+    assert_eq!(
+        request_evidence(&switched_snapshot, "provider.request.input")["input"],
+        json!({"items":51,"messages":50,"reasoningItems":1,"firstReasoningIndex":2})
+    );
+    assert_eq!(
+        request_evidence(&switched_snapshot, "provider.request.outbound")["input"],
+        json!({"items":50,"messages":50,"reasoningItems":0,"firstReasoningIndex":null})
+    );
+
+    // 连接池增量续接裁掉历史前缀后，入站与出站阶段分别对应完整输入和增量尾部
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws_base = format!("http://{}", listener.local_addr().unwrap());
+    let ws_server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = accept_codex_test_websocket(stream).await;
+        let first_msg = socket.next().await.unwrap().unwrap();
+        let first_frame: Value = serde_json::from_str(first_msg.to_text().unwrap()).unwrap();
+        socket
+            .send(Message::Text(
+                json!({
+                    "type": "response.completed",
+                    "response": {"id": "resp_ws_turn_1", "model": "gpt-5.4", "status": "completed", "output": []}
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        let second_msg = socket.next().await.unwrap().unwrap();
+        let second_frame: Value = serde_json::from_str(second_msg.to_text().unwrap()).unwrap();
+        socket
+            .send(Message::Text(
+                json!({
+                    "type": "response.completed",
+                    "response": {"id": "resp_ws_turn_2", "model": "gpt-5.4", "status": "completed", "output": []}
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        (first_frame, second_frame)
+    });
+    let ws_provider = provider_with_base_url(&store, ws_base);
+    let full_items = (0..36)
+        .map(|index| json!({"role": "user", "content": format!("ws-item-{index}")}))
+        .collect::<Vec<_>>();
+    let session_state = ProviderSessionState::new(
+        "openai",
+        Map::from_iter([
+            ("account_id".to_owned(), json!("acct_provider_contract")),
+            ("conversation_id".to_owned(), json!("conv_ws_evidence")),
+            ("continuation_scope".to_owned(), json!("persisted")),
+        ]),
+    )
+    .unwrap();
+    for (req_id, turn_items, trace) in [
+        (
+            "req_ws_turn_1",
+            Value::Array(full_items[..16].to_vec()),
+            gateway_core::diagnostics::TraceContext::new("req_ws_turn_1"),
+        ),
+        (
+            "req_ws_turn_2",
+            Value::Array(full_items.clone()),
+            gateway_core::diagnostics::TraceContext::new("req_ws_turn_2"),
+        ),
+    ] {
+        let payload = ProtocolPayload::json_object(
+            "openai",
+            Map::from_iter([
+                ("model".to_owned(), json!("gpt-5.4")),
+                ("stream".to_owned(), json!(true)),
+                ("store".to_owned(), json!(false)),
+                ("input".to_owned(), turn_items.clone()),
+            ]),
+        )
+        .unwrap();
+        let operation = Operation::Generate(
+            GenerateRequest::from_protocol_payload(payload)
+                .with_provider_session_state(session_state.clone()),
+        );
+        let ctx = context_for_request(
+            RequestAttemptContext::new(
+                ModelRequestId::new(req_id).unwrap(),
+                ClientApiKeyId::new("key_openai_contract").unwrap(),
+            )
+            .with_trace(trace.clone()),
+            CancellationToken::new(),
+        );
+        let mut stream = Arc::clone(&ws_provider)
+            .execute(planned_request("openai", operation), ctx)
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+        if req_id == "req_ws_turn_2" {
+            let (_, second_frame) = ws_server.await.unwrap();
+            assert_eq!(second_frame["previous_response_id"], "resp_ws_turn_1");
+            assert_eq!(second_frame["input"].as_array().unwrap(), &full_items[16..]);
+            let snapshot = trace.snapshot().unwrap();
+            assert_eq!(
+                request_evidence(&snapshot, "provider.request.input")["input"]["items"],
+                36
+            );
+            assert_eq!(
+                request_evidence(&snapshot, "provider.request.outbound")["input"]["items"],
+                20
+            );
+            break;
+        }
+    }
+}
+
 #[tokio::test]
 async fn missing_affinity_full_request_should_preserve_client_turn_state() {
     let trace = gateway_core::diagnostics::TraceContext::new("req_unknown_turn_state");
     let mut input = json!((0..520).map(|index| json!({"role":"user", "content":format!("{index}:{}", "private-transcript".repeat(60))})).collect::<Vec<_>>());
-    // 两项分别落在单项采样和分块采样范围外
+    // 推理项分布在长历史的中部和末尾
     for index in [65, 518] {
         input[index] = json!({"type":"reasoning","summary":[],"encrypted_content":format!("private-cipher-{index}")});
     }
@@ -7415,6 +7719,7 @@ async fn missing_affinity_full_request_should_preserve_client_turn_state() {
             Map::from_iter([
                 ("model".to_owned(), json!("gpt-5.4")),
                 ("input".to_owned(), input.clone()),
+                ("prompt_cache_key".to_owned(), json!("private-cache-key")),
                 ("instructions".to_owned(), json!("private-instructions")),
                 ("tools".to_owned(), json!([{"type":"function", "name":"private_tool", "parameters":{"type":"object"}}])),
             ]),
@@ -7460,26 +7765,32 @@ async fn missing_affinity_full_request_should_preserve_client_turn_state() {
         captured_header_values(&requests[0], "x-codex-turn-state"),
         vec![b"unowned-turn-state".to_vec()]
     );
-    assert_eq!(captured_request_body(&requests[0])["input"], input);
+    let sent = captured_request_body(&requests[0]);
+    assert_eq!(sent["input"], input);
     let snapshot = trace.snapshot().unwrap();
-    let events = snapshot["events"].as_array().unwrap();
-    let evidence =
-        |stage: &str| &events.iter().find(|event| event["stage"] == stage).unwrap()["data"];
-    let before = evidence("provider.request.input");
-    let outbound = evidence("provider.request.outbound");
-    assert_eq!(before["input"], outbound["input"]);
-    assert_eq!(before["input"]["omittedItems"], 8);
-    assert_eq!(outbound["input"]["itemKinds"][0], "message");
-    assert_eq!(outbound["input"]["reasoningItems"], 2);
-    assert_eq!(outbound["input"]["firstReasoningIndex"], 65);
-    for field in ["instructions", "tools"] {
-        assert_eq!(before["fields"][field], outbound["fields"][field]);
+    for stage in ["provider.request.input", "provider.request.outbound"] {
+        let data = request_evidence(&snapshot, stage);
+        assert_eq!(data["tools"], 1);
+        assert_eq!(
+            data["input"],
+            json!({
+                "items":520, "messages":518, "reasoningItems":2, "firstReasoningIndex":65
+            })
+        );
     }
-    let scope = evidence("provider.request.account_scope");
+    assert!(sent["prompt_cache_key"].is_string());
+    assert_eq!(
+        request_evidence(&snapshot, "provider.request.outbound")["fields"],
+        json!({"prompt_cache_key":gateway_core::diagnostics::body_fingerprint(
+            &serde_json::to_vec(&sent["prompt_cache_key"]).unwrap()
+        )})
+    );
+    let scope = request_evidence(&snapshot, "provider.request.account_scope");
     assert_eq!(scope["scope"], "unknown");
     assert!(scope["before"]["turnState"].is_object());
     assert_eq!(scope["before"]["turnState"], scope["after"]["turnState"]);
     for private in [
+        "private-cache-key",
         "private-transcript",
         "private-cipher",
         "private-instructions",
@@ -7488,6 +7799,16 @@ async fn missing_affinity_full_request_should_preserve_client_turn_state() {
     ] {
         assert!(!snapshot.to_string().contains(private));
     }
+    // 即便缓存键与所有计数相同，也不能据此断定历史内容一致
+    let attempt = gateway_admin::model::observability::ReplayAttempt::new(
+        ProviderKind::new("openai").unwrap(),
+        1,
+        snapshot,
+    );
+    let bundle = crate::admin::initialized_test_bundle(store, server.uri()).await;
+    let comparison = bundle.admin.compare_replay(&attempt, &attempt);
+    assert_eq!(comparison.cache_key_equal, Some(true));
+    assert_eq!(comparison.history, None);
 }
 
 #[tokio::test]
@@ -7853,6 +8174,9 @@ async fn explicit_session_id_should_override_turn_specific_prompt_cache_keys_for
 
 #[tokio::test]
 async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_state_owner() {
+    use gateway_core::account::AccountRelation::{Different, Same, Unknown};
+
+    let observations = Arc::new(outbound::AccountObservations::default());
     let store = Arc::new(MemoryAccountStore::default());
     let first_account_id = "acct_affinity_switch_a";
     let second_account_id = "acct_affinity_switch_b";
@@ -7894,7 +8218,7 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
                 "openai",
                 Operation::Generate(GenerateRequest::from_protocol_payload(first_payload)),
             ),
-            context("req_affinity_switch_first", CancellationToken::new()),
+            observations.context("req_affinity_switch_first"),
         )
         .await
         .expect("prepare first affinity request");
@@ -7969,7 +8293,7 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
                         second_payload.clone(),
                     )),
                 ),
-                context(request_id, CancellationToken::new()),
+                observations.context(request_id),
             )
             .await
             .expect("prepare affinity request");
@@ -7978,6 +8302,7 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
         }
     }
 
+    observations.assert_relations(&[Unknown, Different, Same]);
     let requests = server
         .received_requests()
         .await
@@ -12533,24 +12858,35 @@ fn generate_with_downstream_headers() -> Operation {
 
 #[tokio::test]
 async fn api_key_default_http_uses_own_prefix_plain_json_and_only_own_authentication() {
-    for (prefix, discovered) in ["", "/v1", "/custom/v2"]
-        .into_iter()
-        .flat_map(|prefix| [false, true].map(|discovered| (prefix, discovered)))
-    {
+    for (prefix, key, fedramp, discovered) in [
+        ("", "sk-api-test-only", false),
+        ("/v1", "sk-api-test-only", false),
+        ("/custom/v2", "sk-api-test-only", false),
+        ("/v1", "sk-proj-fedramp-test", true),
+        ("/custom/v2", "sk-svcacct-fedramp-test", true),
+        ("/v1", "sk-proj-FedRAMP-test", false),
+        ("/v1", "sk-proj-fedrampish-test", false),
+    ]
+    .into_iter()
+    .flat_map(|(prefix, key, fedramp)| {
+        [false, true].map(move |discovered| (prefix, key, fedramp, discovered))
+    }) {
         let upstream = MockServer::start().await;
         let oauth = MockServer::start().await;
         let store = Arc::new(MemoryAccountStore::default());
         store.peer_discovered.store(discovered, Ordering::SeqCst);
         store
-            .seed_api_key(
+            .seed_api_key_with_secret(
                 "acct_provider_contract",
                 format!("{}{prefix}", upstream.uri()),
                 provider_openai::credential::ResponsesTransport::Http,
+                provider_openai::credential::ApiKeyProtocol::Responses,
+                key,
             )
             .await;
         Mock::given(method("GET"))
             .and(path(format!("{prefix}/models")))
-            .and(header("authorization", "Bearer sk-api-test-only"))
+            .and(header("authorization", format!("Bearer {key}")))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(json!({"data":[{"id":"gpt-5.4"}]})),
             )
@@ -12559,7 +12895,7 @@ async fn api_key_default_http_uses_own_prefix_plain_json_and_only_own_authentica
             .await;
         Mock::given(method("POST"))
             .and(path(format!("{prefix}/responses")))
-            .and(header("authorization", "Bearer sk-api-test-only"))
+            .and(header("authorization", format!("Bearer {key}")))
             .respond_with(
                 ResponseTemplate::new(200).set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream"),
             )
@@ -12611,6 +12947,17 @@ async fn api_key_default_http_uses_own_prefix_plain_json_and_only_own_authentica
         quota.synchronize().await.expect("skip API account quota");
         assert!(oauth.received_requests().await.unwrap().is_empty());
         let requests = upstream.received_requests().await.unwrap();
+        for request in &requests {
+            let values = request
+                .headers
+                .get_all("x-openai-fedramp")
+                .iter()
+                .collect::<Vec<_>>();
+            assert_eq!(values.len(), usize::from(fedramp));
+            if fedramp {
+                assert_eq!(values[0], "true");
+            }
+        }
         let request = requests
             .iter()
             .find(|request| request.method == "POST")
@@ -12656,7 +13003,7 @@ async fn api_key_default_http_uses_own_prefix_plain_json_and_only_own_authentica
             assert_eq!(model_request.url.query(), Some("client_version=0.144.0"));
             assert_eq!(
                 model_request.headers["authorization"],
-                "Bearer sk-api-test-only"
+                format!("Bearer {key}")
             );
             assert_eq!(
                 model_request.headers["user-agent"],
@@ -12827,16 +13174,22 @@ async fn api_key_http_account_is_rejected_before_websocket_warmup_or_old_revisio
 
 #[tokio::test]
 async fn api_key_websocket_uses_api_path_and_bearer_without_oauth_identity() {
-    for discovered in [false, true] {
+    for (discovered, key, fedramp) in [
+        (false, "sk-api-test-only", false),
+        (true, "sk-api-test-only", false),
+        (false, "sk-svcacct-fedramp-test", true),
+    ] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}/custom/v2", listener.local_addr().unwrap());
         let store = Arc::new(MemoryAccountStore::default());
         store.peer_discovered.store(discovered, Ordering::SeqCst);
         store
-            .seed_api_key(
+            .seed_api_key_with_secret(
                 "acct_provider_contract",
                 base,
                 provider_openai::credential::ResponsesTransport::PreferWebsocket,
+                provider_openai::credential::ApiKeyProtocol::Responses,
+                key,
             )
             .await;
         let server = tokio::spawn(async move {
@@ -12844,9 +13197,13 @@ async fn api_key_websocket_uses_api_path_and_bearer_without_oauth_identity() {
             let mut websocket =
                 crate::transport::accept_codex_test_websocket_with(stream, |request, _| {
                     assert_eq!(request.uri().path(), "/custom/v2/responses");
+                    assert_eq!(request.headers()["authorization"], format!("Bearer {key}"));
                     assert_eq!(
-                        request.headers()["authorization"],
-                        "Bearer sk-api-test-only"
+                        request
+                            .headers()
+                            .get("x-openai-fedramp")
+                            .map(|h| h.to_str().unwrap()),
+                        fedramp.then_some("true")
                     );
                     assert!(!request.headers().contains_key("chatgpt-account-id"));
                     assert!(!request.headers().contains_key("cookie"));

@@ -121,6 +121,7 @@ async fn fixture(sharing: ClientPeerSharing, plaintext: &str) -> (AdminTestFixtu
             next_refresh_at: None,
             enabled: true,
             concurrency_limit: None,
+            rpm_limit: None,
             weight: Default::default(),
             model_access: Default::default(),
             outbound_proxy_id: None,
@@ -160,6 +161,7 @@ async fn fixture(sharing: ClientPeerSharing, plaintext: &str) -> (AdminTestFixtu
             provider_data: None,
         }],
         credits: None,
+        weekly_recovery_pending: false,
         limit_reached: false,
         provider_data: None,
     });

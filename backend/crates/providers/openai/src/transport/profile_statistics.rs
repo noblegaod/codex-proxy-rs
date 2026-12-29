@@ -13,6 +13,7 @@ use super::{
     },
     diagnostics::CodexUpstreamSendPhase,
     endpoints::account_endpoint_url,
+    headers::AccountEndpoint,
     response_meta,
 };
 
@@ -170,7 +171,7 @@ impl CodexBackendClient {
         let response = self
             .client
             .post(format!("{}/accounts/logout_all", self.official_base_url))
-            .headers(self.account_request_headers(context)?)
+            .headers(self.account_request_headers(AccountEndpoint::Devices, context)?)
             .header(reqwest::header::CONTENT_LENGTH, 0)
             .timeout(std::time::Duration::from_secs(20))
             .send()
@@ -192,7 +193,7 @@ impl CodexBackendClient {
         &self,
         context: CodexRequestContext<'_>,
     ) -> CodexClientResult<CodexProfileStatistics> {
-        let headers = self.account_request_headers(context)?;
+        let headers = self.account_request_headers(AccountEndpoint::Profile, context)?;
         let request = |base_url| {
             self.client
                 .get(account_endpoint_url(base_url, "profiles/me"))

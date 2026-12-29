@@ -1,4 +1,4 @@
-//! 停机时取消在途执行，等会话交完终态、费用和并发释放后再关闭写入队列
+//! 停止登记并排空在途执行，超时后取消剩余执行，等待终态、费用和并发释放交接
 
 use super::{LiveRequest, LiveSnapshot};
 use crate::{engine::ModelRequestId, lifecycle::CancellationToken};
@@ -11,6 +11,7 @@ use std::{
 #[derive(Default)]
 pub(super) struct ExecutionDrain {
     state: Mutex<State>,
+    pub(super) draining: CancellationToken,
     drained: CancellationToken,
 }
 
@@ -83,23 +84,29 @@ impl ExecutionDrain {
         }
     }
 
-    pub(super) async fn shutdown(&self) {
+    pub(super) async fn close(&self, cancel: bool) {
         // 关入口与获取在途集合共用一次加锁，唤醒执行任务时不持锁
-        let active = {
+        let (empty, active) = {
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.closing = true;
-            if state.active.is_empty() {
-                return;
-            }
-            state
-                .active
-                .values()
-                .map(|(cancel, _)| cancel.clone())
-                .collect::<Vec<_>>()
+            let active = if cancel {
+                state
+                    .active
+                    .values()
+                    .map(|(cancel, _)| cancel.clone())
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            (state.active.is_empty(), active)
         };
+        self.draining.cancel();
+        if empty {
+            self.drained.cancel();
+        }
         for cancellation in active {
             cancellation.cancel();
         }

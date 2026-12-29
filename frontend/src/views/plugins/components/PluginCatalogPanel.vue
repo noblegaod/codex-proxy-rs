@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import type { InstalledPlugin } from '../utils/catalog'
 
-import { ZButton, ZCard, ZEmpty, ZIconButton, ZInput, ZPagination, ZScrollbar, ZSegmented, ZSelect, ZTable, ZTag } from '@codex-proxy/ui'
+import { defineTableColumns, ZButton, ZCard, ZEmpty, ZIconButton, ZInput, ZPagination, ZScrollbar, ZSegmented, ZSelect, ZTable, ZTag } from '@codex-proxy/ui'
 import { LayoutGrid, List, Puzzle, Search, Settings2 } from '@lucide/vue'
 import { computed, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { actionColumn, defineResizableColumns } from '@/utils/table'
+import { useTablePageSize } from '@/composables/useTablePageSize'
+import { actionColumn } from '@/utils/table'
 import { PLUGIN_STATUS_LABELS } from '../constants'
 import { currentPluginInstance, pluginStatus, pluginStatusType } from '../utils/catalog'
 import PluginCapabilityTags from './PluginCapabilityTags.vue'
@@ -22,7 +23,7 @@ const search = shallowRef('')
 const status = shallowRef('all')
 const display = shallowRef('cards')
 const page = shallowRef(1)
-const pageSize = shallowRef(20)
+const pageSize = useTablePageSize('plugins', 20)
 const statusOptions = computed(() => ([
   {
     label: t('common.status.all'),
@@ -75,7 +76,7 @@ watch([search, status, pageSize], () => {
 watch(() => filtered.value.length, (total) => {
   page.value = Math.min(page.value, Math.max(1, Math.ceil(total / pageSize.value)))
 })
-const columns = computed(() => (defineResizableColumns<(typeof rows.value)[number]>([
+const columns = computed(() => (defineTableColumns<(typeof rows.value)[number]>([
   {
     key: 'plugin',
     label: t('navigation.plugins'),

@@ -1,5 +1,6 @@
 //! WebSocket aggregate/stream 共用事件归约器
 
+use gateway_core::diagnostics::TraceContext;
 use gateway_protocol::openai::events;
 use serde_json::Value;
 
@@ -21,9 +22,27 @@ pub(in crate::transport::websocket) enum WebSocketTerminalKind {
     Failed,
 }
 
+impl WebSocketTerminalKind {
+    pub(in crate::transport::websocket) fn from_event(
+        event: Option<&str>,
+        value: &Value,
+    ) -> Option<Self> {
+        match event {
+            Some("response.completed") => Some(Self::Completed),
+            Some("response.incomplete") if websocket_response_is_interrupted(value) => {
+                Some(Self::Interrupted)
+            }
+            Some("response.incomplete") => Some(Self::Incomplete),
+            Some("response.failed" | "error") => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
 pub(super) enum ExchangeAction {
     RateLimits(events::ParsedRateLimits),
     Forward {
+        parsed: Option<Value>,
         terminal: Option<WebSocketTerminalKind>,
     },
     Ignore,
@@ -37,13 +56,19 @@ pub(super) struct ReducedWebSocketEvent {
 
 pub(super) fn reduce_websocket_event(
     raw: &str,
+    trace: &TraceContext,
     metadata: &mut CodexWebSocketConnectionMetadata,
     continuation: &mut WebSocketContinuationState,
 ) -> Result<ReducedWebSocketEvent, CodexWebSocketExchangeError> {
     // 解析只服务连接状态和观测，未知或不可解析文本仍交付下游
-    let Ok(value) = serde_json::from_str::<Value>(raw) else {
+    let parsed = serde_json::from_str::<Value>(raw).ok();
+    trace.capture_parsed("upstream.event", raw.as_bytes(), parsed.as_ref());
+    let Some(value) = parsed else {
         return Ok(ReducedWebSocketEvent {
-            action: ExchangeAction::Forward { terminal: None },
+            action: ExchangeAction::Forward {
+                parsed: None,
+                terminal: None,
+            },
             diagnostic_event_type: None,
             turn_state_update: None,
         });
@@ -74,19 +99,14 @@ pub(super) fn reduce_websocket_event(
     let event = websocket_event_type(&value);
     continuation.observe(event, &value);
 
-    let terminal = match event {
-        Some("response.completed") => Some(WebSocketTerminalKind::Completed),
-        Some("response.incomplete") if websocket_response_is_interrupted(&value) => {
-            Some(WebSocketTerminalKind::Interrupted)
-        }
-        Some("response.incomplete") => Some(WebSocketTerminalKind::Incomplete),
-        Some("response.failed" | "error") => Some(WebSocketTerminalKind::Failed),
-        _ => None,
-    };
+    let terminal = WebSocketTerminalKind::from_event(event, &value);
     let action = if event == Some("codex.rate_limits") {
         ExchangeAction::Ignore
     } else {
-        ExchangeAction::Forward { terminal }
+        ExchangeAction::Forward {
+            parsed: Some(value),
+            terminal,
+        }
     };
     Ok(ReducedWebSocketEvent {
         action,

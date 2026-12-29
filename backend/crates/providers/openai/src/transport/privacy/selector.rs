@@ -2,6 +2,8 @@
 
 use serde_json::Value;
 
+use super::{Budget, changes::Change};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Segment {
     Key(String),
@@ -63,51 +65,50 @@ pub(super) fn parse(source: &str) -> Result<Vec<Segment>, &'static str> {
     Ok(segments)
 }
 
-/// 从后向前访问数组，删除匹配项不会改变尚未访问的索引
-pub(super) fn visit(
-    value: &mut Value,
+/// 只为命中的分支保留操作，未命中的大字段无需复制或序列化
+pub(super) fn select(
+    value: &Value,
     segments: &[Segment],
-    budget: &mut super::Budget<'_>,
-    apply: &mut impl FnMut(&mut Value, &mut super::Budget<'_>) -> Result<bool, &'static str>,
-) -> Result<bool, &'static str> {
+    budget: &mut Budget<'_>,
+    apply: &mut impl FnMut(&Value, &mut Budget<'_>) -> Result<Option<Change>, &'static str>,
+) -> Result<Option<Change>, &'static str> {
     budget.step()?;
     let Some((first, rest)) = segments.split_first() else {
         return apply(value, budget);
     };
     match (first, value) {
         (Segment::Key(key), Value::Object(object)) => {
-            if let Some(child) = object.get_mut(key)
-                && visit(child, rest, budget, apply)?
-            {
-                object.remove(key);
-            }
+            let Some(child) = object.get(key) else {
+                return Ok(None);
+            };
+            Ok(select(child, rest, budget, apply)?
+                .map(|change| Change::Members(vec![(key.clone(), change)])))
         }
         (Segment::Index(index), Value::Array(items)) => {
-            if let Some(child) = items.get_mut(*index)
-                && visit(child, rest, budget, apply)?
-            {
-                items.remove(*index);
-            }
+            let Some(child) = items.get(*index) else {
+                return Ok(None);
+            };
+            Ok(select(child, rest, budget, apply)?
+                .map(|change| Change::Items(vec![(*index, change)])))
         }
         (Segment::Wildcard, Value::Object(object)) => {
-            let keys: Vec<_> = object.keys().cloned().collect();
-            for key in keys {
-                if let Some(child) = object.get_mut(&key)
-                    && visit(child, rest, budget, apply)?
-                {
-                    object.remove(&key);
+            let mut changes = Vec::new();
+            for (key, child) in object {
+                if let Some(change) = select(child, rest, budget, apply)? {
+                    changes.push((key.clone(), change));
                 }
             }
+            Ok((!changes.is_empty()).then_some(Change::Members(changes)))
         }
         (Segment::Wildcard, Value::Array(items)) => {
-            for index in (0..items.len()).rev() {
-                if visit(&mut items[index], rest, budget, apply)? {
-                    items.remove(index);
+            let mut changes = Vec::new();
+            for (index, child) in items.iter().enumerate().rev() {
+                if let Some(change) = select(child, rest, budget, apply)? {
+                    changes.push((index, change));
                 }
             }
+            Ok((!changes.is_empty()).then_some(Change::Items(changes)))
         }
-        // 缺少字段属于正常未命中，已存在却不符合路径类型属于错误
-        _ => return Err("目标结构不符合字段路径"),
+        _ => Err("目标结构不符合字段路径"),
     }
-    Ok(false)
 }

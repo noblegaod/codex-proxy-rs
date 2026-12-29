@@ -3,6 +3,7 @@
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt, future::BoxFuture};
 use gateway_core::{
+    account::AccountRelation,
     engine::{
         ModelRequestId, RequestAttemptContext,
         execution::ClientTransport,
@@ -31,7 +32,7 @@ use crate::{
 };
 
 #[derive(Debug)]
-struct Headers;
+struct Headers(AccountRelation);
 
 impl ExtensionSetLease for Headers {
     fn is_ready(&self) -> bool {
@@ -42,10 +43,11 @@ impl ExtensionSetLease for Headers {
 impl MiddlewarePlan for Headers {
     fn handle(
         &self,
-        _context: MiddlewareContext,
+        context: MiddlewareContext,
         request: MiddlewareRequest,
         next: MiddlewareNext,
     ) -> BoxFuture<'static, Result<MiddlewareResponse, MiddlewareError>> {
+        assert_eq!(context.account_relation(), self.0);
         let protocol = request.protocol().to_owned();
         let body = request.body().clone();
         let headers = vec![
@@ -70,14 +72,14 @@ async fn middleware_business_headers_survive_without_overriding_frozen_authentic
         &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
     )
     .unwrap();
-    Mock::given(path("/v1internal:generateContent"))
+    Mock::given(path("/v1alpha:generateContent"))
         .and(header("x-fixture-business", "preserved"))
         .and(header("authorization", "Bearer fixture-access"))
         .and(header("user-agent", profile.user_agent().as_str()))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]})))
         .expect(1)
         .mount(&upstream).await;
-    let middleware = Arc::new(Headers);
+    let middleware = Arc::new(Headers(AccountRelation::Unknown));
     let plan = FrozenMiddlewarePlan::new(
         middleware.clone(),
         ExtensionSetReference::new(ExtensionSetId::new("fixture".into()).unwrap(), middleware),
@@ -132,6 +134,43 @@ async fn middleware_business_headers_survive_without_overriding_frozen_authentic
         .unwrap();
     let events: Vec<_> = stream.try_collect().await.unwrap();
     assert!(events.iter().any(|event| event.has_client_event()));
+}
+
+#[tokio::test]
+async fn attempt_sees_the_session_binding_before_the_current_claim() {
+    let fixture = Fixture::new("http://127.0.0.1:1");
+    for relation in [AccountRelation::Unknown, AccountRelation::Same] {
+        let middleware = Arc::new(Headers(relation));
+        let plan = FrozenMiddlewarePlan::new(
+            middleware.clone(),
+            ExtensionSetReference::new(ExtensionSetId::new("fixture".into()).unwrap(), middleware),
+        );
+        let context = RequestAttemptContext::new(
+            ModelRequestId::new("req_fixture").unwrap(),
+            ClientApiKeyId::new("key_fixture").unwrap(),
+        )
+        .with_middleware(
+            Some(plan),
+            Arc::from([]),
+            "/v1beta/models/fixture-model:generateContent".into(),
+            ClientTransport::HttpJson,
+        );
+        let request = super::affinity::session_request(
+            gateway_protocol::genai::GENAI_PROTOCOL,
+            json!({"contents":[{"parts":[{"text":"hello"}]}]}),
+            json!({"headers":{"x-http-session-id":"session-a"}}),
+        );
+        let stream = fixture
+            .provider
+            .clone()
+            .execute(
+                request,
+                context_with_request(context, CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        drop(stream);
+    }
 }
 
 #[derive(Debug)]
@@ -194,9 +233,9 @@ async fn explicit_native_rewrites_run_without_borrowing_the_builtin_chat_convert
     };
     let upstream = MockServer::start().await;
     let fixture = Fixture::new(&upstream.uri());
-    Mock::given(path("/v1internal:generateContent"))
-        .and(wiremock::matchers::body_partial_json(json!({"request":{"contents":[{"role":"user","parts":[{"text":"plugin converted"}]}]}})))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}}))).expect(2).mount(&upstream).await;
+    Mock::given(path("/v1alpha:generateContent"))
+        .and(wiremock::matchers::body_partial_json(json!({"contents":[{"role":"user","parts":[{"text":"plugin converted"}]}]})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}))).expect(2).mount(&upstream).await;
     for in_attempt in [false, true] {
         let source = Operation::Generate(GenerateRequest::from_protocol_payload(
             ProtocolPayload::json_object(

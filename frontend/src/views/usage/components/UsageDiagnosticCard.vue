@@ -180,7 +180,7 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
           v-model="dimension"
           :aria-label="t('usage.diagnostics.diagnosticDimension')"
           :options="dimensionOptions"
-          class="@max-[29rem]/diagnostics:hidden @max-md/diagnostics:[&>button]:px-1"
+          class="min-w-60 @max-[29rem]/diagnostics:hidden @max-md/diagnostics:[&>button]:px-1"
         />
         <ZSelect
           v-model="dimension"

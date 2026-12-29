@@ -2,6 +2,7 @@ import type { RequestOptions } from '@/api/request'
 import { shallowRef } from 'vue'
 
 import { useRequestState } from './useRequestState'
+import { useTablePageSize } from './useTablePageSize'
 
 interface PageResult {
   items: unknown[]
@@ -16,11 +17,13 @@ interface PageRequest {
 }
 
 export function useStablePagedQuery<Result extends PageResult>(options: {
+  tableId: string
   initialPageSize: number
   load: (pagination: PageRequest, options: RequestOptions) => Promise<Result>
 }) {
   const currentPage = shallowRef(1)
-  const pageSize = shallowRef(options.initialPageSize)
+  const confirmedPageSize = useTablePageSize(options.tableId, options.initialPageSize)
+  const pageSize = shallowRef(confirmedPageSize.value)
   const total = shallowRef(0)
   const items = shallowRef<Result['items'][number][]>([])
   const request = useRequestState()
@@ -33,8 +36,10 @@ export function useStablePagedQuery<Result extends PageResult>(options: {
     currentPage.value = confirmedPage
   }
 
-  async function execute(targetPage = currentPage.value, execution: { silent?: boolean } = {}) {
-    const requestId = request.start(execution.silent)
+  async function execute(targetPage = currentPage.value, execution: { silent?: boolean, background?: boolean } = {}) {
+    // 手动刷新保留当前列表，同时让请求层正常提示错误。
+    const background = execution.background || execution.silent
+    const requestId = request.start(background)
     currentPage.value = Math.max(1, targetPage)
 
     try {
@@ -49,6 +54,7 @@ export function useStablePagedQuery<Result extends PageResult>(options: {
       currentPage.value = result.currentPage
       confirmedPage = result.currentPage
       pageSize.value = result.pageSize
+      confirmedPageSize.value = result.pageSize
       total.value = result.total
       error.value = ''
       return true
@@ -56,7 +62,7 @@ export function useStablePagedQuery<Result extends PageResult>(options: {
     catch (cause: unknown) {
       if (request.isCurrent(requestId))
         currentPage.value = confirmedPage
-      request.fail(requestId, cause, execution.silent)
+      request.fail(requestId, cause, background)
       return false
     }
     finally {

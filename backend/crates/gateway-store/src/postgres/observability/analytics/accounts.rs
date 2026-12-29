@@ -12,6 +12,44 @@ use gateway_admin::model::{
 
 type AccountStates = BTreeMap<(String, String), MetricState>;
 
+#[derive(Clone, Copy)]
+enum QuotaBoundary {
+    Start,
+    End,
+}
+
+fn push_quota_boundary(
+    query: &mut QueryBuilder<Postgres>,
+    range: ObservabilityRange,
+    account_ids: &[String],
+    boundary: QuotaBoundary,
+) {
+    query
+        .push(" where mr.provider_account_ref=any(")
+        .push_bind(account_ids)
+        .push("::text[]) and mr.outcome <> 'running' and mr.completed_at is not null");
+    match boundary {
+        QuotaBoundary::Start => {
+            query
+                .push(" and mr.started_at < ")
+                .push_bind(range.start)
+                .push(" and mr.completed_at >= ")
+                .push_bind(range.start)
+                .push(" and mr.completed_at < ")
+                .push_bind(range.end);
+        }
+        QuotaBoundary::End => {
+            query
+                .push(" and mr.started_at >= ")
+                .push_bind(range.start)
+                .push(" and mr.started_at < ")
+                .push_bind(range.end)
+                .push(" and mr.completed_at >= ")
+                .push_bind(range.end);
+        }
+    }
+}
+
 impl AnalyticsSnapshot<'_> {
     pub(crate) async fn account_usage_states(
         &mut self,
@@ -30,6 +68,17 @@ impl AnalyticsSnapshot<'_> {
         let native = self
             .native_account_states(range, account_ids, by_model)
             .await?;
+        self.merge_account_contributions(range, account_ids, by_model, native)
+            .await
+    }
+
+    async fn merge_account_contributions(
+        &mut self,
+        range: ObservabilityRange,
+        account_ids: &[String],
+        by_model: bool,
+        native: AccountStates,
+    ) -> StoreResult<AccountStates> {
         let mut states = BTreeMap::new();
         for (key, value) in native {
             states.insert(
@@ -73,6 +122,88 @@ impl AnalyticsSnapshot<'_> {
             .collect()
     }
 
+    async fn quota_window_states(
+        &mut self,
+        range: ObservabilityRange,
+        account_ids: &[String],
+    ) -> StoreResult<AccountStates> {
+        let mut states = self.native_account_states(range, account_ids, true).await?;
+        // 时间桶按请求开始时间构建，额度窗口只校正跨边界的已完成请求
+        let incoming = self
+            .quota_boundary_states(range, account_ids, QuotaBoundary::Start)
+            .await?;
+        merge_account_states(&mut states, incoming)?;
+        let outgoing = self
+            .quota_boundary_states(range, account_ids, QuotaBoundary::End)
+            .await?;
+        for ((account, model), previous) in outgoing {
+            let state = states
+                .get_mut(&(account.clone(), model.clone()))
+                .ok_or_else(|| invalid("quota boundary state is missing"))?;
+            let rebuild = incremental::subtract(state, &previous, &MetricState::default())?;
+            if state.count("request_count") == 0 {
+                *state = MetricState::default();
+            } else if rebuild {
+                // 极值和币种存在性不能相减，只重读发生撤销的账号模型
+                let statement = format!(
+                    "select max(mr.started_at) as last_used_at,array_agg(distinct mr.cost_currency) filter(where mr.cost_currency is not null and mr.cost_amount is not null) as currencies
+                     from model_requests mr where mr.provider_account_ref=$1 and coalesce(mr.upstream_model_id,mr.requested_model_id,'')=$2
+                     and mr.completed_at >= $3 and mr.completed_at < $4 and mr.recovered_at is null and {}",
+                    completed_usage_fact_predicate("mr")
+                );
+                let row = sqlx::query(sqlx::AssertSqlSafe(statement))
+                    .bind(&account)
+                    .bind(&model)
+                    .bind(range.start)
+                    .bind(range.end)
+                    .fetch_one(&mut *self.tx)
+                    .await
+                    .map_err(|error| postgres_unavailable("repair quota window extrema", error))?;
+                state.last_used_at = get(&row, "last_used_at")?;
+                let currencies =
+                    get::<Option<Vec<String>>>(&row, "currencies")?.unwrap_or_default();
+                state
+                    .costs
+                    .retain(|currency, _| currencies.contains(currency));
+            }
+        }
+        states.retain(|_, state| state.count("request_count") > 0);
+        self.merge_account_contributions(range, account_ids, true, states)
+            .await
+    }
+
+    async fn quota_boundary_states(
+        &mut self,
+        range: ObservabilityRange,
+        account_ids: &[String],
+        boundary: QuotaBoundary,
+    ) -> StoreResult<AccountStates> {
+        let mut query = QueryBuilder::<Postgres>::new("");
+        let indexed = !self.status.building && self.projection_covers(range);
+        if indexed {
+            // 完整投影用完成时间索引定位跨界 ID，再合并尚未投影的新版本
+            // 源表只按 ID 回读，避免每个额度窗口重新扫描账号的全部历史
+            query.push("with boundary_requests as (select mr.id from request_analytics_facts mr");
+            push_quota_boundary(&mut query, range, account_ids, boundary);
+            query.push(" union select request_id from request_analytics_pending_requests) ");
+        }
+        query.push(usage_fact_aggregate_sql("model_requests", true));
+        if indexed {
+            query.push(" join boundary_requests b on b.id=mr.id");
+        }
+        push_quota_boundary(&mut query, range, account_ids, boundary);
+        push_unrecovered_request_filter(&mut query, "mr");
+        query.push(" group by mr.provider_account_ref,mr.cost_currency,coalesce(mr.upstream_model_id,mr.requested_model_id,'')");
+        let rows = query
+            .build()
+            .fetch_all(&mut *self.tx)
+            .await
+            .map_err(|error| postgres_unavailable("read quota completion boundaries", error))?;
+        let mut states = BTreeMap::new();
+        merge_account_rows(&mut states, rows)?;
+        Ok(states)
+    }
+
     async fn native_account_states(
         &mut self,
         range: ObservabilityRange,
@@ -103,10 +234,14 @@ impl AnalyticsSnapshot<'_> {
         } else {
             ("account", "''::text")
         };
-        let (hours, quarters) = self.summary_buckets(range, true).await?;
-        for (table, seconds, buckets) in [
-            ("request_analytics_1h", 3600, hours),
-            ("request_analytics_15m", 900, quarters),
+        let BucketPlan {
+            hours,
+            quarters,
+            spans,
+        } = self.bucket_plan(range, true).await?;
+        for (table, buckets) in [
+            ("request_analytics_1h", hours),
+            ("request_analytics_15m", quarters),
         ] {
             if buckets.is_empty() {
                 continue;
@@ -121,7 +256,7 @@ impl AnalyticsSnapshot<'_> {
                 .push(" and dimensions[1]=any(")
                 .push_bind(account_ids)
                 .push("::text[])");
-            push_summary_buckets(&mut query, &buckets, seconds);
+            push_summary_buckets(&mut query, &buckets);
             let counters = usage_counter_names(by_model);
             let totals = counters
                 .iter()
@@ -145,7 +280,7 @@ impl AnalyticsSnapshot<'_> {
                 })?;
             merge_account_rows(&mut states, rows)?;
         }
-        for (start, end) in self.uncovered_spans(range).await? {
+        for (start, end) in spans {
             let boundary = self
                 .account_fact_states(
                     "request_analytics_facts",
@@ -303,12 +438,16 @@ impl AnalyticsSnapshot<'_> {
             merge_request_counts(&mut counts, rows, false)?;
             return Ok(counts);
         }
-        let (hours, quarters) = self
-            .summary_buckets(range, range.start.timestamp().rem_euclid(3600) == 0)
+        let BucketPlan {
+            hours,
+            quarters,
+            spans,
+        } = self
+            .bucket_plan(range, range.start.timestamp().rem_euclid(3600) == 0)
             .await?;
-        for (table, seconds, buckets) in [
-            ("request_analytics_1h", 3600, hours),
-            ("request_analytics_15m", 900, quarters),
+        for (table, buckets) in [
+            ("request_analytics_1h", hours),
+            ("request_analytics_15m", quarters),
         ] {
             if buckets.is_empty() {
                 continue;
@@ -319,7 +458,7 @@ impl AnalyticsSnapshot<'_> {
             query.push_bind(range.start).push("::timestamptz))/3600)::bigint as bucket_index,coalesce(sum((counts->>'completed_request_count')::bigint),0)::bigint as request_count from ")
                 .push(table).push(" a where collection='account' and schema_version=").push_bind(SCHEMA_VERSION)
                 .push(" and histogram_version=").push_bind(HISTOGRAM_VERSION).push(" and dimensions[1]=any(").push_bind(account_ids).push("::text[])");
-            push_summary_buckets(&mut query, &buckets, seconds);
+            push_summary_buckets(&mut query, &buckets);
             query.push(" group by dimensions[1],bucket_index");
             let rows = query
                 .build()
@@ -330,7 +469,7 @@ impl AnalyticsSnapshot<'_> {
                 })?;
             merge_request_counts(&mut counts, rows, false)?;
         }
-        for (start, end) in self.uncovered_spans(range).await? {
+        for (start, end) in spans {
             let rows = self
                 .account_request_fact_counts(
                     "request_analytics_facts",
@@ -581,7 +720,7 @@ pub(crate) async fn account_usage_windows(
     for ((start, end), accounts) in grouped {
         let ids = accounts.into_iter().collect::<Vec<_>>();
         let states = snapshot
-            .account_usage_states(ObservabilityRange { start, end }, &ids)
+            .quota_window_states(ObservabilityRange { start, end }, &ids)
             .await?;
         for window in windows
             .iter()
@@ -589,12 +728,17 @@ pub(crate) async fn account_usage_windows(
         {
             let mut total = MetricState::default();
             let mut models = Vec::new();
-            for ((account, model), state) in &states {
-                if account != &window.account_id
-                    || window
-                        .models
-                        .as_ref()
-                        .is_some_and(|ids| !ids.contains(model))
+            // 状态按账号、模型排序，只遍历当前窗口所属账号的连续区间
+            for ((account, model), state) in
+                states.range((window.account_id.clone(), String::new())..)
+            {
+                if account != &window.account_id {
+                    break;
+                }
+                if window
+                    .models
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(model))
                 {
                     continue;
                 }
@@ -751,21 +895,19 @@ pub(crate) async fn account_group_usage(
             retained_total_usd: "0".parse().map_err(|_| invalid("invalid zero cost"))?,
         };
         for (_, account) in memberships.iter().filter(|(id, _)| id == group) {
+            // 不按模型分组时，一个账号只对应一个空模型键
+            let key = (account.clone(), String::new());
             for (states, total) in [
                 (&retained_states, &mut usage.retained_total_usd),
                 (&today_states, &mut usage.today_usd),
             ] {
-                for ((id, _), state) in states {
-                    if id == account
-                        && let Some(amount) = state.costs.get("USD")
-                    {
-                        let amount = amount
-                            .parse()
-                            .map_err(|_| invalid("invalid group usage cost"))?;
-                        *total = total
-                            .checked_add(&amount)
-                            .ok_or_else(|| invalid("group usage cost overflow"))?;
-                    }
+                if let Some(amount) = states.get(&key).and_then(|state| state.costs.get("USD")) {
+                    let amount = amount
+                        .parse()
+                        .map_err(|_| invalid("invalid group usage cost"))?;
+                    *total = total
+                        .checked_add(&amount)
+                        .ok_or_else(|| invalid("group usage cost overflow"))?;
                 }
             }
         }

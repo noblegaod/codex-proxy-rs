@@ -14,6 +14,19 @@ use gateway_api::data_plane::error::{
 };
 
 #[tokio::test]
+async fn configuration_rejection_matches_the_initial_authentication_response() {
+    let (status, axum::Json(expected)) =
+        gateway_api::data_plane::error::runtime_unavailable_response();
+    let response = gateway_error_response(&GatewayError::runtime_configuration_unavailable());
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.status(), status);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let actual: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(actual["error"]["code"], "runtime_configuration_unavailable");
+    assert_eq!(actual, expected);
+}
+
+#[tokio::test]
 async fn ordinary_upstream_rejections_preserve_status_body_and_client_retry_advice() {
     use bytes::Bytes;
     use gateway_core::error::ClientVisibleUpstreamResponse;
@@ -564,16 +577,47 @@ fn provider_quota_exhaustion_preserves_its_kind_and_retryable_fallback() {
 
 #[tokio::test]
 async fn locally_exhausted_account_pool_returns_official_usage_limit_contract() {
-    let error = EngineError::Provider(ProviderError::new(
-        ProviderErrorKind::AccountPoolQuotaExhausted,
-        UpstreamSendState::NotSent,
-    ));
-    let response = engine_error_response(&error);
-    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    let body: serde_json::Value =
-        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
-    assert_eq!(body["error"]["type"], "usage_limit_reached");
-    assert_eq!(body["error"]["code"], "usage_limit_reached");
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let now = SystemTime::now();
+    let future = now + Duration::from_secs(3600);
+    for reset in [None, Some(now - Duration::from_secs(1)), Some(future)] {
+        let mut provider = ProviderError::new(
+            ProviderErrorKind::AccountPoolQuotaExhausted,
+            UpstreamSendState::NotSent,
+        );
+        if let Some(at) = reset {
+            provider = provider.with_quota_reset_at(at);
+        }
+        let response = engine_error_response(&EngineError::Provider(provider));
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        let mut expected = serde_json::json!({
+            "message": "The usage limit has been reached.",
+            "type": "usage_limit_reached",
+            "code": "usage_limit_reached"
+        });
+        if reset == Some(future) {
+            let seconds: u64 = response.headers()["retry-after"]
+                .to_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let remaining = future
+                .duration_since(SystemTime::now())
+                .unwrap()
+                .as_secs_f64()
+                .ceil() as u64;
+            assert!((remaining..=3600).contains(&seconds));
+            expected["resets_at"] = future.duration_since(UNIX_EPOCH).unwrap().as_secs().into();
+            expected["resets_in_seconds"] = seconds.into();
+        } else {
+            assert!(!response.headers().contains_key("retry-after"));
+        }
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["error"], expected);
+    }
 }
 
 #[test]

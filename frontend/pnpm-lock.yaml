@@ -6,6 +6,9 @@ importers:
   .:
     configDependencies: {}
     packageManagerDependencies:
+      '@pnpm/exe':
+        specifier: 12.30.1
+        version: 12.30.1
       pnpm:
         specifier: 12.30.1
         version: 12.30.1
@@ -100,6 +103,11 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  '@pnpm/exe@12.30.1':
+    resolution: {integrity: sha512-gg9TBmg64n7eoOKleUX1Rp2O9DahPYCuS7gSsWy5EYuhCvKBrXm4gjt4GY3MacRzsIoKosIBP/FGC1kOMN4f2g==}
+    engines: {node: '>=18'}
+    hasBin: true
+
   pnpm@12.30.1:
     resolution: {integrity: sha512-0JdxXTt7A5M0KP4GdNvOvY/rpz0IoF2eAoATiEa0rv7PVti/gJ/KDNfnNi8o4Wy1/dX82e/9W0QmnamJXUrHqQ==}
     engines: {node: '>=18'}
@@ -155,6 +163,25 @@ snapshots:
   '@pnpm/exe.win32-x64@12.30.1':
     optional: true
 
+  '@pnpm/exe@12.30.1':
+    optionalDependencies:
+      '@pnpm/exe.android-arm64': 12.30.1
+      '@pnpm/exe.android-x64': 12.30.1
+      '@pnpm/exe.darwin-arm64': 12.30.1
+      '@pnpm/exe.darwin-x64': 12.30.1
+      '@pnpm/exe.freebsd-x64': 12.30.1
+      '@pnpm/exe.linux-arm64': 12.30.1
+      '@pnpm/exe.linux-arm64-musl': 12.30.1
+      '@pnpm/exe.linux-loong64': 12.30.1
+      '@pnpm/exe.linux-ppc64': 12.30.1
+      '@pnpm/exe.linux-riscv64': 12.30.1
+      '@pnpm/exe.linux-s390x': 12.30.1
+      '@pnpm/exe.linux-x64': 12.30.1
+      '@pnpm/exe.linux-x64-musl': 12.30.1
+      '@pnpm/exe.netbsd-x64': 12.30.1
+      '@pnpm/exe.win32-arm64': 12.30.1
+      '@pnpm/exe.win32-x64': 12.30.1
+
   pnpm@12.30.1:
     optionalDependencies:
       '@pnpm/exe.android-arm64': 12.30.1
@@ -186,8 +213,8 @@ importers:
   .:
     dependencies:
       '@codex-proxy/ui':
-        specifier: github:zyycn/codex-proxy-ui#ae33f5189a241b3507fd6df1b2aa8d728ac9e2ca
-        version: https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/ae33f5189a241b3507fd6df1b2aa8d728ac9e2ca(jiti@2.7.0)(postcss@8.5.30)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))(vue@3.5.48(typescript@6.0.3))(yaml@2.9.0)
+        specifier: github:zyycn/codex-proxy-ui#v0.20.0
+        version: https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/d51d12c05f0f76746351fb2fe03b1786db295cc2(jiti@2.7.0)(postcss@8.5.30)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))(vue@3.5.48(typescript@6.0.3))(yaml@2.9.0)
       '@fontsource-variable/inter':
         specifier: ^5.3.2
         version: 5.3.2
@@ -432,9 +459,9 @@ packages:
     resolution: {integrity: sha512-dlT1m5e/0yUL0kRNcQn7yGLVThkgbB0Ga/1AmfDDC/8ik6AIiSf2QLQO2zPYvefsHP0aFgxO93cVLCCfDp7kzQ==}
     engines: {node: '>= 20.12.0'}
 
-  '@codex-proxy/ui@https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/ae33f5189a241b3507fd6df1b2aa8d728ac9e2ca':
-    resolution: {gitHosted: true, integrity: sha512-mGx4LgSNkHDfPFSvWlIHPU+Z4s+OdgpHbQkdT8SJ52iPlGtO0B4Wor03AxhlRbYLB3FqsUn5y6XgnQpFZRmXfg==, tarball: https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/ae33f5189a241b3507fd6df1b2aa8d728ac9e2ca}
-    version: 0.19.1
+  '@codex-proxy/ui@https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/d51d12c05f0f76746351fb2fe03b1786db295cc2':
+    resolution: {gitHosted: true, integrity: sha512-KzsnqCXrKN+HJzZClA/l3vbrI4h2X+u2pgL6inNSUDy9Co+WvxwTB51QyKHOXo4onrmZwjWx/tAOZBI6X4eshA==, tarball: https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/d51d12c05f0f76746351fb2fe03b1786db295cc2}
+    version: 0.20.0
     engines: {node: '>=24'}
     peerDependencies:
       vite: ^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0
@@ -3521,7 +3548,7 @@ snapshots:
       fast-wrap-ansi: 0.2.2
       sisteransi: 1.0.5
 
-  '@codex-proxy/ui@https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/ae33f5189a241b3507fd6df1b2aa8d728ac9e2ca(jiti@2.7.0)(postcss@8.5.30)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))(vue@3.5.48(typescript@6.0.3))(yaml@2.9.0)':
+  '@codex-proxy/ui@https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/d51d12c05f0f76746351fb2fe03b1786db295cc2(jiti@2.7.0)(postcss@8.5.30)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))(vue@3.5.48(typescript@6.0.3))(yaml@2.9.0)':
     dependencies:
       '@ant-design/colors': 8.0.1
       '@ant-design/fast-color': 3.0.1

@@ -7,11 +7,16 @@ use std::{
 
 use gateway_core::event::{GatewayEvent, ProtocolWireEvent, ProviderEvent};
 use gateway_protocol::openai::OPENAI_PROTOCOL;
-use gateway_protocol::openai::sse::{parse_sse_events, sse_frame_is_done};
+use gateway_protocol::openai::sse::{parse_sse_events, single_line_sse_data, sse_frame_is_done};
 use serde_json::{Map, Value};
 
 const MAX_TRACKED_OUTPUT_ITEMS: usize = 4_096;
 const MAX_IDENTIFIER_BYTES: usize = 1_024;
+
+pub(super) struct WebSocketDelivery {
+    pub(super) error_code: Option<Arc<str>>,
+    pub(super) check_created_id: bool,
+}
 
 /// 插件输出不能安全投递为 OpenAI Responses 协议
 #[derive(Debug, Clone, Copy)]
@@ -199,16 +204,21 @@ impl ResponsesDeliveryValidator {
     }
 
     /// WebSocket JSON message 与 SSE 共用同一响应顺序和关联校验
-    pub(in crate::data_plane) fn validate_websocket_frame(
+    pub(super) fn validate_websocket_frame(
         &mut self,
         delivered: &[u8],
         transformed: bool,
         facts: &ResponseValidationFacts,
-    ) -> Result<Option<Arc<str>>, ResponseValidationError> {
+    ) -> Result<WebSocketDelivery, ResponseValidationError> {
         let parsed = ParsedFrame::parse_json(delivered);
-        let error_code = parsed.as_ref().ok().and_then(ParsedFrame::error_code);
+        let delivery = WebSocketDelivery {
+            error_code: parsed.as_ref().ok().and_then(ParsedFrame::error_code),
+            // 未知深层扩展可超出完整解析预算，仍允许轻量身份投影核对 created
+            check_created_id: parsed.is_err()
+                || matches!(&parsed, Ok(ParsedFrame::Event { event_type, .. }) if event_type == "response.created"),
+        };
         self.validate_parsed(parsed, transformed, facts)?;
-        Ok(error_code)
+        Ok(delivery)
     }
 
     fn validate_parsed(
@@ -318,6 +328,9 @@ enum ParsedFrame {
 impl ParsedFrame {
     fn parse(bytes: &[u8]) -> Result<Self, ResponseValidationError> {
         let frame = std::str::from_utf8(bytes).map_err(|_| ResponseValidationError)?;
+        if let Some((name, data)) = single_line_sse_data(frame) {
+            return Self::parse_event(name, data);
+        }
         if sse_frame_is_done(frame) {
             return Ok(Self::Done);
         }
@@ -330,19 +343,22 @@ impl ParsedFrame {
             return Err(ResponseValidationError);
         }
         let event = events.pop().ok_or(ResponseValidationError)?;
-        let value =
-            serde_json::from_str::<Value>(&event.data).map_err(|_| ResponseValidationError)?;
+        Self::parse_event(event.event.as_deref(), &event.data)
+    }
+
+    fn parse_event(name: Option<&str>, data: &str) -> Result<Self, ResponseValidationError> {
+        let value = serde_json::from_str::<Value>(data).map_err(|_| ResponseValidationError)?;
         let json_type = value.get("type").and_then(Value::as_str);
-        if let (Some(sse_type), Some(json_type)) = (event.event.as_deref(), json_type)
+        if let (Some(sse_type), Some(json_type)) = (name, json_type)
             && sse_type != json_type
         {
             return Err(ResponseValidationError);
         }
-        let event_type = event
-            .event
-            .or_else(|| json_type.map(ToOwned::to_owned))
+        let event_type = name
+            .or(json_type)
             .filter(|value| !value.is_empty() && value.len() <= MAX_IDENTIFIER_BYTES)
-            .ok_or(ResponseValidationError)?;
+            .ok_or(ResponseValidationError)?
+            .to_owned();
         if !value.is_object() {
             return Err(ResponseValidationError);
         }

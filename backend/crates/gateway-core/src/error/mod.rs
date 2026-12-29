@@ -8,7 +8,7 @@ pub use source::ErrorSource;
 
 use std::fmt;
 use std::num::NonZeroU32;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use thiserror::Error;
@@ -565,6 +565,7 @@ struct ProviderErrorUpstreamValues {
 
 #[derive(Clone, Default)]
 struct ProviderErrorFailureObservation {
+    quota_reset_at: Option<SystemTime>,
     invalid_request_message: Option<&'static str>,
     invalid_request_details: Option<RequestErrorDetails>,
     unreachable_proxy: Option<crate::upstream::ProxyEndpoint>,
@@ -632,10 +633,16 @@ impl ProviderError {
     /// 本地请求校验只向客户端返回固定提示，内部原因仍独立保存
     #[must_use]
     pub fn invalid_request(message: &'static str) -> Self {
-        let mut error = Self::new(
-            ProviderErrorKind::InvalidRequest,
-            UpstreamSendState::NotSent,
-        );
+        Self::invalid_request_with_send_state(message, UpstreamSendState::NotSent)
+    }
+
+    /// 流式上传可能在部分正文发出之后才发现客户端格式错误
+    #[must_use]
+    pub fn invalid_request_with_send_state(
+        message: &'static str,
+        state: UpstreamSendState,
+    ) -> Self {
+        let mut error = Self::new(ProviderErrorKind::InvalidRequest, state);
         error.failure_observation_mut().invalid_request_message = Some(message);
         error
     }
@@ -664,13 +671,13 @@ impl ProviderError {
             )
     }
 
-    pub(crate) fn group_feature_denied(feature: DeniedGroupFeature) -> Self {
+    pub fn group_feature_denied(feature: impl Into<DeniedGroupFeature>) -> Self {
         let mut error = Self::new(
             ProviderErrorKind::RequestPolicyDenied,
             UpstreamSendState::NotSent,
         )
         .with_retry_prohibited();
-        error.denied_group_feature = Some(feature);
+        error.denied_group_feature = Some(feature.into());
         error
     }
 
@@ -724,6 +731,17 @@ impl ProviderError {
     fn upstream_values_mut(&mut self) -> &mut ProviderErrorUpstreamValues {
         self.upstream_values
             .get_or_insert_with(|| Box::new(ProviderErrorUpstreamValues::default()))
+    }
+
+    /// 本地选号确认额度耗尽时保留绝对时刻，路由回退耗时不延后客户端重试
+    #[must_use]
+    pub fn with_quota_reset_at(mut self, at: SystemTime) -> Self {
+        self.failure_observation_mut().quota_reset_at = Some(at);
+        self
+    }
+
+    fn quota_reset_at(&self) -> Option<SystemTime> {
+        self.failure_observation.as_ref()?.quota_reset_at
     }
 
     /// 附加 Provider 建议的冷却时间
@@ -1052,8 +1070,9 @@ impl ProviderError {
 
     /// 返回 Provider 建议的冷却时间
     #[must_use]
-    pub const fn retry_after(&self) -> Option<Duration> {
-        self.retry_after
+    pub fn retry_after(&self) -> Option<Duration> {
+        self.quota_reset_at()
+            .map_or(self.retry_after, remaining_until)
     }
 
     /// 返回 previous-response 的恢复语义
@@ -1393,6 +1412,8 @@ pub enum GatewayErrorKind {
     ConcurrencyQueueTimeout,
     /// Provider 的本地账号基础设施不可用
     ProviderInfrastructureUnavailable,
+    /// 无法取得或确认本次请求依赖的配置快照
+    RuntimeConfigurationUnavailable,
     /// 请求频率受限
     RateLimited,
     /// Provider 账号额度耗尽
@@ -1435,6 +1456,7 @@ impl GatewayErrorKind {
             Self::ConcurrencyQueueFull => "concurrency_queue_full",
             Self::ConcurrencyQueueTimeout => "concurrency_queue_timeout",
             Self::ProviderInfrastructureUnavailable => "provider_infrastructure_unavailable",
+            Self::RuntimeConfigurationUnavailable => "runtime_configuration_unavailable",
             Self::RateLimited => "rate_limited",
             Self::QuotaExhausted => "quota_exhausted",
             Self::AccountPoolQuotaExhausted => "account_pool_quota_exhausted",
@@ -1451,9 +1473,13 @@ impl GatewayErrorKind {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum DeniedGroupFeature {
+pub enum DeniedGroupFeature {
     ImageGeneration,
     CollaborativeSubagents,
+    Sound,
+    VideoUnderstanding,
+    Live,
+    Transcription,
 }
 
 impl From<DeniedGroupFeature> for GatewayError {
@@ -1466,6 +1492,22 @@ impl From<DeniedGroupFeature> for GatewayError {
             DeniedGroupFeature::CollaborativeSubagents => (
                 "subagents_disabled",
                 "Collaborative subagents are not allowed by the API key's account groups.",
+            ),
+            DeniedGroupFeature::Sound => (
+                "sound_disabled",
+                "Sound is not allowed by the API key's account groups.",
+            ),
+            DeniedGroupFeature::VideoUnderstanding => (
+                "video_understanding_disabled",
+                "Video understanding is not allowed by the API key's account groups.",
+            ),
+            DeniedGroupFeature::Transcription => (
+                "transcription_disabled",
+                "Audio transcription is not allowed by the API key's account groups.",
+            ),
+            DeniedGroupFeature::Live => (
+                "live_disabled",
+                "Live calls are not allowed by the API key's account groups.",
             ),
         };
         Self::new(GatewayErrorKind::PolicyDenied, message).with_client_code(code)
@@ -1494,12 +1536,19 @@ pub struct ClientVersionDetails {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct GatewayClientErrorDetails {
+    quota_reset_at: Option<SystemTime>,
     message: Option<String>,
     access_error_type: Option<&'static str>,
     version: Option<ClientVersionDetails>,
     code: Option<&'static str>,
     parameter: Option<String>,
     retry_after: Option<Duration>,
+}
+
+fn remaining_until(at: SystemTime) -> Option<Duration> {
+    at.duration_since(SystemTime::now())
+        .ok()
+        .filter(|delay| !delay.is_zero())
 }
 
 impl GatewayError {
@@ -1527,6 +1576,14 @@ impl GatewayError {
         Self::new(
             GatewayErrorKind::ConcurrencyQueueTimeout,
             "Timed out waiting for available concurrency in the gateway.",
+        )
+    }
+
+    #[must_use]
+    pub const fn runtime_configuration_unavailable() -> Self {
+        Self::new(
+            GatewayErrorKind::RuntimeConfigurationUnavailable,
+            "Gateway configuration is temporarily unavailable.",
         )
     }
 
@@ -1607,9 +1664,16 @@ impl GatewayError {
 
     #[must_use]
     pub fn retry_after(&self) -> Option<Duration> {
-        self.client_details
-            .as_ref()
-            .and_then(|details| details.retry_after)
+        let details = self.client_details.as_ref()?;
+        details
+            .quota_reset_at
+            .map_or(details.retry_after, remaining_until)
+    }
+
+    /// 本地额度拒绝可公开的重置时刻，普通退避不推算重置时间
+    #[must_use]
+    pub fn quota_reset_at(&self) -> Option<SystemTime> {
+        self.client_details.as_ref()?.quota_reset_at
     }
 
     /// 将 Provider 错误归一为客户端无关错误
@@ -1669,7 +1733,7 @@ impl GatewayError {
             ),
             ProviderErrorKind::AccountPoolQuotaExhausted => Self::new(
                 GatewayErrorKind::AccountPoolQuotaExhausted,
-                "No eligible gateway account has quota for this request.",
+                "The usage limit has been reached.",
             ),
             ProviderErrorKind::ConcurrencyQueueFull => Self::concurrency_queue_full(),
             ProviderErrorKind::ConcurrencyQueueTimeout => Self::concurrency_queue_timeout(),
@@ -1721,6 +1785,14 @@ impl GatewayError {
             && let Some(delay) = error.retry_after()
         {
             gateway = gateway.with_retry_after(delay);
+        }
+        if gateway.kind() == GatewayErrorKind::AccountPoolQuotaExhausted
+            && let Some(at) = error.quota_reset_at()
+        {
+            gateway
+                .client_details
+                .get_or_insert_with(Default::default)
+                .quota_reset_at = Some(at);
         }
         if gateway.kind() == GatewayErrorKind::InvalidRequest
             && let Some(details) = error

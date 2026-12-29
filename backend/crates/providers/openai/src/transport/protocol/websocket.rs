@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::transport::protocol::responses::{
-    CodexResponsesRequest, ResponsesSseFailure, transport_requirement,
+    CodexResponsesRequest, ResponsesSseFailure, TransportRequirement,
 };
 
 const REDACTED_PAYLOAD_VALUE: &str = "<redacted>";
@@ -108,15 +108,16 @@ pub(crate) const WEBSOCKET_CONNECTION_LIMIT_REACHED_CODE: &str =
     "websocket_connection_limit_reached";
 
 /// 若首个可投递 WebSocket 帧是连接寿命限制错误，保留原始失败事实而不改变恢复分类
-pub(crate) fn websocket_connection_limit_failure(frame: &[u8]) -> Option<ResponsesSseFailure> {
-    let text = std::str::from_utf8(frame).ok()?;
-    let value = serde_json::from_str::<Value>(text).ok()?;
-    if websocket_event_type(&value) != Some("error") {
+pub(crate) fn websocket_connection_limit_failure(
+    text: &str,
+    value: &Value,
+) -> Option<ResponsesSseFailure> {
+    if websocket_event_type(value) != Some("error") {
         return None;
     }
     let code = value.pointer("/error/code").and_then(Value::as_str)?;
     (code == WEBSOCKET_CONNECTION_LIMIT_REACHED_CODE).then(|| {
-        let mut failure = ResponsesSseFailure::from_raw_event("error", text, &value);
+        let mut failure = ResponsesSseFailure::from_raw_event("error", text, value);
         if value
             .pointer("/error/message")
             .and_then(Value::as_str)
@@ -170,13 +171,13 @@ pub fn websocket_payload_audit_snapshot(request: &CodexResponsesRequest) -> Payl
 
 /// 为单次 opening 尝试构建 WebSocket 审计 artifact
 pub fn websocket_audit_artifact_from_attempt(
-    request: &CodexResponsesRequest,
+    requirement: TransportRequirement,
     opening: OpeningAuditSnapshot,
     payload: Option<PayloadAuditSnapshot>,
 ) -> WebSocketAuditArtifact {
     WebSocketAuditArtifact {
-        transport_mode: transport_requirement(request).as_str().to_string(),
-        fallback_allowed: transport_requirement(request).allows_pre_send_http_fallback(),
+        transport_mode: requirement.as_str().to_string(),
+        fallback_allowed: requirement.allows_pre_send_http_fallback(),
         opening: Some(opening),
         payload,
     }
@@ -228,9 +229,10 @@ impl serde::Serialize for ResponseCreateFrame<'_> {
 pub fn websocket_response_create_payload_text(
     request: &CodexResponsesRequest,
 ) -> Result<String, serde_json::Error> {
-    serde_json::to_string(&ResponseCreateFrame {
+    let bytes = super::responses::encode_request_body(&ResponseCreateFrame {
         body: request.body(),
-    })
+    })?;
+    String::from_utf8(bytes).map_err(serde::ser::Error::custom)
 }
 
 fn websocket_payload_keys(request: &CodexResponsesRequest) -> Vec<String> {

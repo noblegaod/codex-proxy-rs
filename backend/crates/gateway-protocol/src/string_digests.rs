@@ -1,6 +1,10 @@
-//! 接收 JSON 正文时预计算长字符串的 SHA-256，最终只按完整字节相等复用
+//! 接收 JSON 正文时索引长字符串范围，完整字节匹配后按需计算并缓存 SHA-256
 
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 
 use bytes::Bytes;
 use memchr::memchr2_iter;
@@ -9,13 +13,15 @@ use sha2::{Digest, Sha256};
 // 短字段直接参加历史计算，避免为常见小请求建索引
 const MIN_BYTES: usize = 4 * 1024;
 type DigestBytes = [u8; 32];
-type Candidates = HashMap<(usize, [u8; 16]), (Range<usize>, DigestBytes)>;
+type Candidates = HashMap<(usize, [u8; 48]), (Range<usize>, OnceLock<DigestBytes>)>;
 
-fn key(bytes: &[u8]) -> (usize, [u8; 16]) {
-    // 长度和中段仅用于定位候选，命中后仍核对全部字节
-    let mut sample = [0; 16];
+fn key(bytes: &[u8]) -> (usize, [u8; 48]) {
+    // 等长的工具输出可能只在首尾不同，取样仅定位候选，命中后仍核对全部字节
+    let mut sample = [0; 48];
     let mid = bytes.len() / 2;
-    sample.copy_from_slice(&bytes[mid..mid + 16]);
+    sample[..16].copy_from_slice(&bytes[..16]);
+    sample[16..32].copy_from_slice(&bytes[mid - 8..mid + 8]);
+    sample[32..].copy_from_slice(&bytes[bytes.len() - 16..]);
     (bytes.len(), sample)
 }
 
@@ -37,18 +43,19 @@ impl StringDigests {
             return None;
         }
         let (range, digest) = self.candidates.get(&key(bytes))?;
-        (&self.body[range.clone()] == bytes).then_some(*digest)
+        (&self.body[range.clone()] == bytes)
+            .then(|| *digest.get_or_init(|| Sha256::digest(bytes).into()))
     }
 }
 
-/// 提取引号与转义符之间的连续字节段，不解释 JSON，转义后的正文由最终匹配重新计算
+/// 只索引未转义的完整字符串，转义后的正文由最终匹配重新计算
 #[derive(Default)]
 pub struct JsonBodyBuffer {
     bytes: Vec<u8>,
     candidates: Candidates,
-    start: usize,
-    hashed: usize,
-    digest: Sha256,
+    start: Option<usize>,
+    escaped: bool,
+    escaped_byte: Option<usize>,
 }
 
 impl JsonBodyBuffer {
@@ -77,20 +84,28 @@ impl JsonBodyBuffer {
         }
         self.bytes.extend_from_slice(chunk);
         for end in memchr2_iter(b'"', b'\\', chunk).map(|pos| offset + pos) {
-            let field = &self.bytes[self.start..end];
-            if StringDigests::is_large(field) {
-                self.digest.update(&self.bytes[self.hashed..end]);
-                self.candidates.insert(
-                    key(field),
-                    (self.start..end, self.digest.finalize_reset().into()),
-                );
+            if self.escaped_byte == Some(end) {
+                continue;
             }
-            self.start = end + 1;
-            self.hashed = self.start;
-        }
-        if self.bytes.len() - self.start >= MIN_BYTES {
-            self.digest.update(&self.bytes[self.hashed..]);
-            self.hashed = self.bytes.len();
+            if self.bytes[end] == b'\\' {
+                // 转义符和被转义的引号可能分属两个上传块，后续片段不能单独命中
+                self.escaped_byte = Some(end + 1);
+                self.escaped = true;
+                continue;
+            }
+            let Some(start) = self.start.take() else {
+                self.start = Some(end + 1);
+                self.escaped = false;
+                continue;
+            };
+            if self.escaped {
+                continue;
+            }
+            let field = &self.bytes[start..end];
+            if StringDigests::is_large(field) {
+                self.candidates
+                    .insert(key(field), (start..end, OnceLock::new()));
+            }
         }
     }
 

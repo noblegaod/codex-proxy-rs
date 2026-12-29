@@ -33,7 +33,7 @@ pub use use_case::{
     account_schedules::AccountScheduleService,
     accounts::AccountsService,
     auth::AuthService,
-    backup::BackupService,
+    backup::{BackupExporter, BackupService},
     client_distribution::ClientDistributionService,
     client_keys::ClientKeyService,
     credentials::{CredentialsService, ProviderCredentials},

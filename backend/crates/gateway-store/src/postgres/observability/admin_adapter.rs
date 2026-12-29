@@ -388,8 +388,13 @@ impl AdminObservabilityStore for PgAdminObservabilityStore {
         let key = key.to_owned();
         let ids = ids.to_vec();
         let actors = actors.to_vec();
-        self.repository.query_budget.run(&self.repository.pool, "load Sub2API routes", |mut connection| async move {
-            sqlx::query_scalar::<_, serde_json::Value>(
+        self.repository
+            .query_budget
+            .run(
+                &self.repository.pool,
+                "load Sub2API routes",
+                |mut connection| async move {
+                    sqlx::query_scalar::<_, serde_json::Value>(
                 "select jsonb_build_object('id', r.id, 'actor', q.actor, 'outcome', r.outcome,
                     'account', r.provider_account_ref, 'count', r.attempt_count,
                     'status', coalesce(r.upstream_status_code, r.client_status_code),
@@ -410,7 +415,10 @@ impl AdminObservabilityStore for PgAdminObservabilityStore {
             .fetch_all(&mut *connection)
             .await
             .map_err(|source| postgres_unavailable("load Sub2API routes", source))
-        }).await.map_err(observability_error)
+                },
+            )
+            .await
+            .map_err(observability_error)
     }
 
     async fn sub2api_users(&self, ids: &[i64]) -> AdminStoreResult<BTreeMap<i64, String>> {

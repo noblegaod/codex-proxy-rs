@@ -748,6 +748,7 @@ enum Script {
 }
 
 struct ScriptedProvider {
+    reasoning_efforts: Mutex<VecDeque<Option<String>>>,
     provider_name: &'static str,
     profile_generation: AtomicUsize,
     default_profile_calls: AtomicUsize,
@@ -776,6 +777,7 @@ impl ScriptedProvider {
     fn named(provider_name: &'static str, scripts: Vec<Script>) -> Self {
         Self {
             provider_name,
+            reasoning_efforts: Mutex::default(),
             profile_generation: AtomicUsize::new(1),
             default_profile_calls: AtomicUsize::new(0),
             default_profile: Mutex::new(None),
@@ -864,9 +866,13 @@ impl Provider for ScriptedProvider {
                     UpstreamTransport::new("http_sse").expect("transport"),
                 )
                 .with_upstream_request_id(OpaqueUpstreamValue::new("upstream-request"));
-                let metadata = metadata.with_credential_revision(
-                    gateway_core::account::CredentialRevision::new(7).unwrap(),
-                );
+                let metadata = metadata
+                    .with_credential_revision(
+                        gateway_core::account::CredentialRevision::new(7).unwrap(),
+                    )
+                    .with_default_reasoning_effort(
+                        self.reasoning_efforts.lock().unwrap().pop_front().flatten(),
+                    );
                 let stream = ProviderStream::new(
                     metadata,
                     Box::pin(futures::stream::iter(
@@ -1402,6 +1408,49 @@ fn terminal_non_idempotent_failure(
         gateway_core::engine::EngineError::Provider(_)
     ));
     (store, provider)
+}
+
+#[test]
+fn attempt_reasoning_effort_preserves_explicit_values_and_replaces_catalog_defaults() {
+    for explicit in [None, Some("high")] {
+        let operation = generate_operation();
+        let route_plan = plan(&operation);
+        let (coordinator, store, provider) = coordinator(vec![
+            Script::Stream {
+                account_id: "acct_one",
+                items: vec![Err(ProviderError::new(
+                    ProviderErrorKind::Unauthorized,
+                    UpstreamSendState::Sent,
+                )
+                .with_replay_safe())],
+            },
+            Script::Stream {
+                account_id: "acct_two",
+                items: complete_stream(Some(12)),
+            },
+        ]);
+        *provider.reasoning_efforts.lock().unwrap() = VecDeque::from([Some("low".into()), None]);
+        let mut request = model_request(&operation, SystemTime::now() + Duration::from_secs(30));
+        request.reasoning_effort = explicit.map(str::to_owned);
+        let mut session = block_on(coordinator.start(
+            request,
+            operation,
+            route_plan,
+            None,
+            None,
+            CancellationToken::new(),
+        ))
+        .unwrap();
+        block_on(session.collect_uncommitted()).unwrap();
+        block_on(session.commit_downstream(Some(200))).unwrap();
+        let state = store.state.lock().unwrap();
+        assert_eq!(state.attempts.len(), 2);
+        assert_eq!(
+            state.attempts[0].reasoning_effort.as_deref(),
+            explicit.or(Some("low"))
+        );
+        assert_eq!(state.attempts[1].reasoning_effort.as_deref(), explicit);
+    }
 }
 
 #[test]
@@ -3490,7 +3539,12 @@ fn pre_commit_failure_excludes_account_and_retries_same_target() {
 #[test]
 fn recovered_credential_retries_the_same_account_exactly_once() {
     let operation = generate_operation();
-    let route_plan = plan(&operation);
+    // 同账号凭据恢复不依赖换号预算
+    let route_plan = plan_with_policy(
+        &operation,
+        AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::MIN)
+            .with_max_account_rotations(0),
+    );
     let (coordinator, store, provider) = coordinator(vec![
         Script::Stream {
             account_id: "acct_first",
@@ -4413,7 +4467,9 @@ fn server_retry_advice_should_override_local_backoff_and_transport_fallback() {
         let mut collection = Box::pin(session.collect_uncommitted());
         assert!(block_on(async { futures::poll!(&mut collection) }).is_pending());
         assert_eq!(provider.contexts.lock().unwrap().len(), 1);
-        block_on(collection).unwrap();
+        // 中断一次读取再恢复，仍需执行原退避并沿用原账号与传输策略
+        drop(collection);
+        block_on(session.collect_uncommitted()).unwrap();
         assert!(started.elapsed() >= advised_delay);
         let trace = session.trace().snapshot().unwrap();
         let retry = trace["events"]
@@ -5274,6 +5330,57 @@ fn transient_backoff_obeys_request_deadline() {
             Err(EngineError::Deadline)
         ));
         assert_eq!(provider.contexts.lock().expect("contexts").len(), 1);
+    }
+}
+
+#[test]
+fn interrupted_retry_preparation_keeps_the_required_account_and_transport() {
+    for (error, transport) in [
+        (
+            ProviderError::new(ProviderErrorKind::Unauthorized, UpstreamSendState::Sent)
+                .with_status(401)
+                .with_replay_safe()
+                .with_same_account_retry(),
+            AttemptTransport::Default,
+        ),
+        (
+            ProviderError::new(ProviderErrorKind::Transport, UpstreamSendState::NotSent)
+                .with_pre_delivery_transport_fallback(),
+            AttemptTransport::Fallback,
+        ),
+    ] {
+        let operation = generate_operation();
+        let route_plan = plan(&operation);
+        let (coordinator, store, provider) = coordinator(vec![
+            Script::Stream {
+                account_id: "acct_first",
+                items: vec![Err(error)],
+            },
+            Script::Pending,
+            Script::Stream {
+                account_id: "acct_first",
+                items: complete_stream(None),
+            },
+        ]);
+        let mut session = block_on(coordinator.start(
+            model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+            operation,
+            route_plan,
+            None,
+            None,
+            CancellationToken::new(),
+        ))
+        .unwrap();
+        let mut next = Box::pin(session.next_event());
+        assert!(block_on(async { futures::poll!(&mut next) }).is_pending());
+        assert_eq!(provider.contexts.lock().unwrap().len(), 2);
+        drop(next);
+        block_on(session.next_event()).unwrap().unwrap();
+        let contexts = provider.contexts.lock().unwrap();
+        let account = ProviderAccountId::new("acct_first").unwrap();
+        assert_eq!(contexts[2].required_account(), Some(&account));
+        assert_eq!(contexts[2].transport(), transport);
+        assert_eq!(store.state.lock().unwrap().attempts.len(), 2);
     }
 }
 

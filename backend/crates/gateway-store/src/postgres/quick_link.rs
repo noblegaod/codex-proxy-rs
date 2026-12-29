@@ -128,8 +128,7 @@ pub(super) async fn prepare(
                 color: AccountGroupColor::parse("#60A5FA80").expect("default group color"),
                 fast_mode: Default::default(),
                 model_access: Default::default(),
-                allow_subagents: true,
-                allow_image_generation: true,
+                permissions: Default::default(),
             };
             insert_account_group_in_transaction(&mut tx, &command)
                 .await

@@ -13,6 +13,7 @@ where
 {
     Router::new()
         .merge(super::credential_ops::router::<S>())
+        .merge(super::devices::router::<S>())
         .merge(super::schedules::router::<S>())
         .merge(super::import_tasks::router::<S>())
         .route("/api/admin/accounts", get(list_accounts::<S>))

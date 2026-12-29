@@ -156,6 +156,7 @@ pub struct OpenAiRequestSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_routing: Option<SessionRouting>,
     pub request_country: OpenAiRequestCountry,
+    pub correlation_scope: OpenAiCorrelationScope,
     pub oauth_guardian_review_model: bool,
     pub residency: Option<String>,
     pub account_routing_override: Option<String>,
@@ -167,6 +168,12 @@ pub enum OpenAiRequestCountry {
     Passthrough {},
     FollowLocation {},
     Custom { country: String },
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenAiCorrelationScope {
+    ClientAccount,
+    ClientKey,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -259,6 +266,7 @@ pub struct RuntimeSettings {
     pub refresh_margin_seconds: u64,
     pub refresh_concurrency: u32,
     pub max_concurrent_per_account: u32,
+    pub max_rpm_per_account: u32,
     pub max_waiting_per_key: u32,
     pub max_waiting_per_account: u32,
     pub key_queue_timeout_seconds: u32,
@@ -289,6 +297,7 @@ pub struct RuntimeSettings {
     pub account_warmup_cron: String,
     pub account_warmup_model: Option<String>,
     pub reset_credit_on_low_weekly_quota: bool,
+    pub reset_credit_also_on_expiry: bool,
     pub reset_credit_lead_minutes: u32,
     pub reset_credit_max_weekly_remaining_percent: Option<u32>,
     pub request_profiles: ProviderRequestProfiles,
@@ -311,6 +320,7 @@ pub struct ReplaceRuntimeSettings {
     pub refresh_margin_seconds: u64,
     pub refresh_concurrency: u32,
     pub max_concurrent_per_account: u32,
+    pub max_rpm_per_account: u32,
     pub max_waiting_per_key: u32,
     pub max_waiting_per_account: u32,
     pub key_queue_timeout_seconds: u32,
@@ -341,6 +351,7 @@ pub struct ReplaceRuntimeSettings {
     pub account_warmup_cron: String,
     pub account_warmup_model: Option<String>,
     pub reset_credit_on_low_weekly_quota: bool,
+    pub reset_credit_also_on_expiry: bool,
     pub reset_credit_lead_minutes: u32,
     pub reset_credit_max_weekly_remaining_percent: Option<u32>,
     /// 读取设置时的版本；与写入在同一事务内比较，防止覆盖并发更新
@@ -547,6 +558,7 @@ impl From<RuntimeSettings> for ReplaceRuntimeSettings {
             refresh_margin_seconds: settings.refresh_margin_seconds,
             refresh_concurrency: settings.refresh_concurrency,
             max_concurrent_per_account: settings.max_concurrent_per_account,
+            max_rpm_per_account: settings.max_rpm_per_account,
             max_waiting_per_key: settings.max_waiting_per_key,
             max_waiting_per_account: settings.max_waiting_per_account,
             key_queue_timeout_seconds: settings.key_queue_timeout_seconds,
@@ -577,6 +589,7 @@ impl From<RuntimeSettings> for ReplaceRuntimeSettings {
             account_warmup_cron: settings.account_warmup_cron,
             account_warmup_model: settings.account_warmup_model,
             reset_credit_on_low_weekly_quota: settings.reset_credit_on_low_weekly_quota,
+            reset_credit_also_on_expiry: settings.reset_credit_also_on_expiry,
             reset_credit_lead_minutes: settings.reset_credit_lead_minutes,
             reset_credit_max_weekly_remaining_percent: settings
                 .reset_credit_max_weekly_remaining_percent,

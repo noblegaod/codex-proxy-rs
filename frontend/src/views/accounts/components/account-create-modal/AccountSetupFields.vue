@@ -47,14 +47,14 @@ const name = computed({
 </script>
 
 <template>
-  <div class="grid gap-6">
+  <div class="@container/setup grid gap-6">
     <fieldset class="m-0 min-w-0 border-0 p-0">
       <legend class="mb-3 p-0 text-z font-medium text-z-text-secondary">
         {{ t('accounts.onboarding.accountPlatform') }}
       </legend>
       <ProviderSelect
         v-model="source"
-        class="w-full"
+        class="w-full @max-md/setup:[&>button]:px-1 @max-xs/setup:[&_svg]:hidden"
         :aria-label="t('accounts.onboarding.selectAccountPlatform')"
         :leading-option="{ value: 'bundle', label: t('accounts.onboarding.batchImport'), icon: LayoutGrid }"
         display="label"
@@ -74,6 +74,7 @@ const name = computed({
       v-model:platform-icon="form.platformIcon"
       v-model:enabled="form.enabled"
       v-model:concurrency-limit="form.concurrencyLimit"
+      v-model:rpm-limit="form.rpmLimit"
       v-model:weight="form.weight"
       v-model:model-access="form.modelAccess"
       v-model:selected-group-ids="form.groupIds"

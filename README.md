@@ -5,19 +5,28 @@
 
 # Codex Proxy RS
 
-多平台自托管多账号 AI 网关
+**简体中文** · [English](README.en.md) · [日本語](README.ja.md)
+
+基于 Rust 的自托管 AI 网关与反向代理，支持多账号调度、模型权限管理和用量统计
+
+A self-hosted AI gateway for Codex CLI, Claude Code, Grok Build, and Antigravity.
 
 [![CI](https://github.com/noblegaod/codex-proxy-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/noblegaod/codex-proxy-rs/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/noblegaod/codex-proxy-rs?display_name=tag&style=flat-square)](https://github.com/noblegaod/codex-proxy-rs/releases)
 [![GHCR](https://img.shields.io/badge/GHCR-codex--proxy--rs-2496ED?logo=docker&logoColor=white&style=flat-square)](https://github.com/noblegaod/codex-proxy-rs/pkgs/container/codex-proxy-rs)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square)](LICENSE)
 
-[快速预览](#快速预览) · [快速开始](#快速开始) · [赞助商](#-赞助商) · [文档](#文档) · [贡献者](#贡献者) · [Star History](#star-history) · [社区](#社区) · [支持项目](#支持项目) · [许可证](#许可证)
+[核心功能](#核心功能) · [快速预览](#快速预览) · [快速开始](#快速开始) · [赞助商](#-赞助商) · [文档](#文档) · [贡献者](#贡献者) · [Star History](#star-history) · [社区](#社区) · [支持项目](#支持项目) · [许可证](#许可证)
 
 </div>
 
-> [!NOTE]
-> 支持 OpenAI（Codex）、xAI（Grok）和 Google Antigravity 账号。API Key 上游可使用 OpenAI Responses、Anthropic Messages 或 Google GenAI，支持的协议取决于所选平台。详见[账号接入](docs/api.md#账号能力导入与-oauth)
+## 核心功能
+
+- **[账号接入](docs/api.md#账号能力导入与-oauth)**　集中管理 OpenAI（Codex）、xAI（Grok）和 Google Antigravity 账号。通过 [API Key](docs/api.md#api-key-账号) 接入时，可用协议取决于所选平台
+- **[模型接口](docs/api.md#3-模型数据面与模型目录)**　OpenAI Responses、Anthropic Messages 和 Google GenAI（Gemini）请求发往使用相同协议的上游。也可通过 OpenAI API 的 [Chat Completions](docs/api.md#chat-completions-请求) 接口访问这三类上游，网关会转换请求和响应
+- **[多账号调度](docs/api.md#智能调度)**　根据负载、剩余额度和健康状态选择可用账号，也可轮询分配请求
+- **[访问控制](docs/api.md#限额与调度)**　通过[账号分组](docs/api.md#6-账号分组)限定可用模型和功能，为每个 Client Key 设置并发上限、每分钟请求数和消费限额
+- **[用量查询](docs/api.md#key-用量与客户端配置)**　使用 Client Key 登录，查看该密钥的用量趋势、剩余额度和请求记录
 
 ## 快速预览
 
@@ -37,14 +46,32 @@ curl -fsSL https://raw.githubusercontent.com/noblegaod/codex-proxy-rs/main/deplo
 
 首次安装后，从部署主机访问 `http://127.0.0.1:8080`，用脚本输出的管理员账号和密码登录。按[客户端配置](deploy/README.md#客户端配置)添加上游账号、创建 Client Key 并接入客户端
 
-[安装脚本选项](deploy/README.md#安装脚本选项) · [macOS 发行包](https://github.com/noblegaod/codex-proxy-rs/releases) · [Windows 安装](deploy/README.md#windows-二进制部署) · [已有部署升级](deploy/README.md#镜像升级与源码构建)
+[安装脚本选项](deploy/README.md#安装脚本选项) · [多节点部署](deploy/cluster.md) · [macOS 发行包](https://github.com/noblegaod/codex-proxy-rs/releases) · [Windows 安装](deploy/README.md#windows-二进制部署) · [已有部署升级](deploy/README.md#镜像升级与源码构建)
 
 ## 💗 赞助商
 
 <table>
   <tr>
+    <td width="24%" align="center"><a href="https://modelflare.dev/sign-up?utm_source=github&amp;utm_campaign=cpr"><img src="docs/sponsors/modelflare.jpg" alt="Modelflare" width="100%"></a></td>
+    <td>
+      <a href="https://modelflare.dev/sign-up?utm_source=github&amp;utm_campaign=cpr">Modelflare</a> —— 满血稳定不掺水，低成本享受全球 SOTA 模型<br>
+      站点由美国 LLC 主体 Havenbyte LLC 运营，支持 GPT、Claude、Gemini、Grok 及图片/视频等 80+ 模型，支持全球（含大陆）正规商务合作及相关企业咨询。<br>
+      <strong>缓存补偿</strong>　部分 OpenAI 价格优先、稳定和高级分组提供每日 65%、75%、85% 的缓存命中率保障，符合条件的请求没达到目标的，平台补偿差额，结算后可在用量看板查看。<br>
+      <strong>特惠活动</strong>　单笔充值 US$20 即可解锁 0.015 倍价格倍率的 GPT 特惠分组，单笔充值 US$50 即可解锁 0.1 倍价格倍率的 Claude 特惠分组。通过<a href="https://modelflare.dev/sign-up?utm_source=github&amp;utm_campaign=cpr">专属链接注册领 0.25 美金</a>。
+    </td>
+  </tr>
+  <tr>
     <td width="24%" align="center"><a href="https://api.muteki.site/register?aff=CPR"><img src="docs/sponsors/marucode.jpg" alt="MaruCode" width="100%"></a></td>
     <td><a href="https://api.muteki.site/register?aff=CPRS">MaruCode</a> ——偶尔做做慈善的小破站 API，站内 🍟每周星期四 会做 限时倍率活动 ，目前已运营半年有余，大群3K人，主打稳定、欢迎高校、企业等合作，感谢🙇，自营号池，不搞充值营销套路，主要提供 Codex（GPT 6.3 Astra）、Claude (Claude Opus 5.5)、GPT Image 2.6 等主流模型，支持 <strong>WebSocket 协议</strong>，明码标价倍率(Codex 0.045x, CC 0.25x)，实时汇率，支持检测模型指纹！</td>
+  </tr>
+  <tr>
+    <td width="24%" align="center"><a href="https://www.ipwo.net/?ref=GitHubcodexproxyrs"><img src="docs/sponsors/ipwo.jpg" alt="IPWO" width="100%"></a></td>
+    <td>
+      <a href="https://www.ipwo.net/?ref=GitHubcodexproxyrs">IPWO</a>住宅代理支持 HTTP(S)、SOCKS5、国家及城市定位和灵活会话配置。<br>
+      拥有覆盖 195+ 国家和地区住宅代理资源。<br>
+      提供动态住宅代理与静态住宅代理与不限量代理，适用于 API 访问、网络测试及合规数据采集，动态代理<strong>2GB无门槛免费测试</strong>，静态代理低至<strong>9.9元/月/条</strong>。<br>
+      优惠码：<code>0205</code>
+    </td>
   </tr>
 </table>
 

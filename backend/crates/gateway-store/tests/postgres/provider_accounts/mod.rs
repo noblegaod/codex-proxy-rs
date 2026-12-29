@@ -10,12 +10,13 @@ mod admin_adapter;
 mod authorization;
 mod core_adapter;
 mod deletion;
+mod import_tasks;
 mod protection_revision;
 mod quota;
 mod timestamps;
 mod usage_projection;
 
-use chrono::{TimeDelta, Utc};
+use chrono::{SubsecRound, TimeDelta, Utc};
 use gateway_admin::{
     model::{
         MutationActor, MutationContext, PageSize,
@@ -332,6 +333,14 @@ async fn planned_weekly_reset_reads_future_unconditional_automation_only() {
                 .is_empty()
         );
     }
+    sqlx::query("update runtime_settings set reset_credit_also_on_expiry = true, reset_credit_max_weekly_remaining_percent = 10")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        repository.planned_weekly_resets(&accounts).await.unwrap(),
+        result
+    );
     database.close().await;
 }
 
@@ -563,6 +572,7 @@ async fn profile_changes_survive_inflight_background_and_manual_token_refresh() 
                 notes: None,
                 enabled: true,
                 concurrency_limit: None,
+                rpm_limit: None,
                 weight: gateway_core::account::AccountWeight::DEFAULT,
                 model_access: None,
                 group_ids: vec![],
@@ -1097,10 +1107,10 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 group_filter: None,
                 search: None,
                 status: None,
-                sort: Some(AccountSort {
+                sort: vec![AccountSort {
                     field: AccountSortField::Usage,
                     direction: SortDirection::Desc,
-                }),
+                }],
             },
             Default::default(),
         )
@@ -1138,10 +1148,10 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 group_filter: None,
                 search: None,
                 status: None,
-                sort: Some(AccountSort {
+                sort: vec![AccountSort {
                     field: AccountSortField::Name,
                     direction: SortDirection::Desc,
-                }),
+                }],
             },
             Default::default(),
         )
@@ -1165,10 +1175,10 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 group_filter: None,
                 search: None,
                 status: None,
-                sort: Some(AccountSort {
+                sort: vec![AccountSort {
                     field: AccountSortField::LastUsedAt,
                     direction: SortDirection::Desc,
-                }),
+                }],
             },
             Default::default(),
         )
@@ -1192,7 +1202,7 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 group_filter: None,
                 search: Some("PHA@EXAM".to_owned()),
                 status: Some(AccountStatus::Normal),
-                sort: None,
+                sort: Vec::new(),
             },
             Default::default(),
         )
@@ -1212,7 +1222,7 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 group_filter: None,
                 search: None,
                 status: Some(AccountStatus::RateLimited),
-                sort: None,
+                sort: Vec::new(),
             },
             gateway_admin::ports::store::AccountListContext {
                 runtime: AccountRuntimeSnapshot {
@@ -1243,7 +1253,7 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 group_filter: None,
                 search: Some("example.invalid".to_owned()),
                 status: None,
-                sort: None,
+                sort: Vec::new(),
             },
             Default::default(),
         )
@@ -1260,7 +1270,7 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
         group_filter: None,
         search: None,
         status: Some(AccountStatus::Error),
-        sort: None,
+        sort: Vec::new(),
     };
     let error_accounts = store
         .list_accounts(error_filter.clone(), Default::default())
@@ -1286,10 +1296,10 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
         .list_accounts(
             AccountListQuery {
                 page_size: PageSize::new(1).expect("page size"),
-                sort: Some(AccountSort {
+                sort: vec![AccountSort {
                     field: AccountSortField::Usage,
                     direction: SortDirection::Desc,
-                }),
+                }],
                 ..error_filter
             },
             Default::default(),
@@ -1312,7 +1322,7 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 group_filter: None,
                 search: None,
                 status: Some(AccountStatus::QuotaPaused),
-                sort: None,
+                sort: Vec::new(),
             },
             Default::default(),
         )
@@ -1528,6 +1538,155 @@ async fn terminal_admin_quota_window_usage_prefers_provider_total_and_falls_back
 }
 
 #[tokio::test]
+async fn terminal_admin_quota_windows_assign_crossing_requests_by_completion() {
+    let Some(database) = TestDatabase::create("quota_completion_boundaries").await else {
+        return;
+    };
+    PgProviderAccountRepository::new(database.pool.clone())
+        .insert_provider_account(account("acct_completion", "quota-completion"))
+        .await
+        .unwrap();
+    let start = Utc::now().trunc_subsecs(6) - TimeDelta::hours(3);
+    let end = start + TimeDelta::hours(1);
+    for (id, model, time, tokens, amount) in [
+        ("before", "gemini", start - TimeDelta::seconds(2), 5, "0.05"),
+        (
+            "first",
+            "gemini",
+            start - TimeDelta::milliseconds(43),
+            171,
+            "0.17",
+        ),
+        (
+            "inside",
+            "gemini",
+            start + TimeDelta::minutes(5),
+            10,
+            "0.10",
+        ),
+        ("end", "gemini", end - TimeDelta::seconds(1), 20, "0.20"),
+        (
+            "next-model",
+            "claude",
+            end - TimeDelta::milliseconds(43),
+            30,
+            "0.30",
+        ),
+        (
+            "spanning",
+            "gemini",
+            start - TimeDelta::minutes(1),
+            40,
+            "0.40",
+        ),
+        (
+            "failed",
+            "gemini",
+            start - TimeDelta::milliseconds(43),
+            50,
+            "0.50",
+        ),
+    ] {
+        seed_model_request(
+            &database.pool,
+            ModelRequestSeed {
+                request_id: id,
+                account_id: "acct_completion",
+                provider_kind: "antigravity",
+                model,
+                total_tokens: tokens,
+                cost_amount: amount,
+                started_at: time,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    sqlx::query("update model_requests set completed_at=$1 where id='spanning'")
+        .bind(end + TimeDelta::seconds(1))
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    sqlx::query("update model_requests set outcome='failed',client_status_code=500,upstream_status_code=500 where id='failed'")
+        .execute(&database.pool).await.unwrap();
+    let window = |key: &str, start, end, models| AccountUsageWindowQuery {
+        account_id: "acct_completion".into(),
+        key: key.into(),
+        range: TimeRange { start, end },
+        models,
+    };
+    let windows = [
+        window("current", start, end, None),
+        window("next", end, end + TimeDelta::hours(1), None),
+        window("claude", start, end, Some(["claude".into()].into())),
+    ];
+    let store = admin_account_store(&database.pool);
+    let before = store.load_account_usage_by_windows(&windows).await.unwrap();
+    super::drain_analytics(&database.pool).await;
+    assert_eq!(
+        store.load_account_usage_by_windows(&windows).await.unwrap(),
+        before
+    );
+    let current = &before
+        .iter()
+        .find(|row| row.key == "current")
+        .unwrap()
+        .usage;
+    assert_eq!(
+        (current.request_count, current.total_tokens),
+        (2, Some(181))
+    );
+    assert_eq!(current.costs[0].amount.as_str(), "0.27");
+    assert_eq!(current.last_used_at, Some(start + TimeDelta::minutes(5)));
+    assert_eq!(
+        current
+            .models
+            .iter()
+            .map(|model| model.model.as_str())
+            .collect::<Vec<_>>(),
+        ["gemini"]
+    );
+    let next = &before.iter().find(|row| row.key == "next").unwrap().usage;
+    assert_eq!((next.request_count, next.total_tokens), (3, Some(90)));
+    assert_eq!(next.costs[0].amount.as_str(), "0.9");
+    let claude = &before.iter().find(|row| row.key == "claude").unwrap().usage;
+    assert_eq!(
+        (
+            claude.request_count,
+            claude.total_tokens,
+            claude.costs.len()
+        ),
+        (0, Some(0), 0)
+    );
+    // 投影完成后再补写终态，窗口查询仍须立即使用最新完成时间
+    sqlx::query("update model_requests set completed_at=$1 where id='inside'")
+        .bind(end)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let pending = store.load_account_usage_by_windows(&windows).await.unwrap();
+    let current = &pending
+        .iter()
+        .find(|row| row.key == "current")
+        .unwrap()
+        .usage;
+    assert_eq!(
+        (current.request_count, current.total_tokens),
+        (1, Some(171))
+    );
+    assert_eq!(
+        current.last_used_at,
+        Some(start - TimeDelta::milliseconds(43))
+    );
+    super::drain_analytics(&database.pool).await;
+    assert_eq!(
+        store.load_account_usage_by_windows(&windows).await.unwrap(),
+        pending
+    );
+    database.close().await;
+}
+
+#[tokio::test]
 async fn terminal_admin_quota_window_usage_should_include_only_statusless_websocket() {
     let Some(database) = TestDatabase::create("provider_account_quota_window_websocket").await
     else {
@@ -1632,6 +1791,7 @@ async fn terminal_admin_mutations_keep_revision_account_and_audit_atomic() {
                 account_id: "acct_terminal_mutation".to_owned(),
                 enabled: false,
                 concurrency_limit: None,
+                rpm_limit: None,
                 weight: gateway_core::account::AccountWeight::DEFAULT,
                 group_ids: Vec::new(),
             },
@@ -1712,6 +1872,7 @@ async fn account_proxy_edits_preserve_credentials_and_clear_egress_without_audit
         account_id: "acct_proxy".to_owned(),
         enabled: true,
         concurrency_limit: None,
+        rpm_limit: None,
         weight: gateway_core::account::AccountWeight::DEFAULT,
         group_ids: vec![],
         outbound_proxy: None,
@@ -1789,6 +1950,7 @@ async fn account_rename_preserves_facts_and_is_searchable() {
         notes: None,
         enabled: true,
         concurrency_limit: None,
+        rpm_limit: None,
         weight: gateway_core::account::AccountWeight::DEFAULT,
         model_access: None,
         group_ids: vec![],
@@ -1814,7 +1976,7 @@ async fn account_rename_preserves_facts_and_is_searchable() {
                     group_filter: None,
                     search: Some(search.to_owned()),
                     status: None,
-                    sort: None,
+                    sort: Vec::new(),
                 },
                 Default::default(),
             )
@@ -1905,6 +2067,7 @@ async fn account_notes_round_trip_and_survive_import_and_scheduling_updates() {
         notes: Some("  团队备用\n下月续费  ".to_owned()),
         enabled: true,
         concurrency_limit: None,
+        rpm_limit: None,
         weight: gateway_core::account::AccountWeight::DEFAULT,
         group_ids: vec![],
         outbound_proxy: None,
@@ -1947,6 +2110,7 @@ async fn account_notes_round_trip_and_survive_import_and_scheduling_updates() {
                 account_ids: vec!["acct_notes".to_owned()],
                 enabled: Some(false),
                 concurrency_limit: Some(None),
+                rpm_limit: None,
                 weight: Some(gateway_core::account::AccountWeight::DEFAULT),
                 group_ids: Some(vec![]),
                 model_access: None,
@@ -1990,6 +2154,7 @@ async fn account_notes_round_trip_and_survive_import_and_scheduling_updates() {
                 notes: None,
                 enabled: true,
                 concurrency_limit: None,
+                rpm_limit: None,
                 weight: gateway_core::account::AccountWeight::DEFAULT,
                 group_ids: vec![],
                 model_access: None,
@@ -2063,6 +2228,7 @@ async fn invalid_account_notes_roll_back_scheduling_revision_and_audit() {
                 notes: Some("备".repeat(501)),
                 enabled: false,
                 concurrency_limit: None,
+                rpm_limit: None,
                 weight: gateway_core::account::AccountWeight::DEFAULT,
                 group_ids: vec![],
                 outbound_proxy: None,
@@ -2194,6 +2360,7 @@ async fn account_enable_preserves_facts_and_explicit_recovery_clears_them() {
                 account_ids: vec!["acct_recovery".to_owned()],
                 enabled: Some(true),
                 concurrency_limit: None,
+                rpm_limit: None,
                 weight: None,
                 model_access: None,
                 group_ids: None,
@@ -2323,6 +2490,7 @@ async fn terminal_batch_update_replaces_state_and_groups_once_or_rolls_back_ever
                 account_ids: account_ids.clone(),
                 enabled: Some(false),
                 concurrency_limit: Some(gateway_core::account::AccountConcurrencyLimit::new(7)),
+                rpm_limit: Some(Some(17)),
                 weight: Some(gateway_core::account::AccountWeight::new(25).expect("weight")),
                 group_ids: Some(vec![AccountGroupId::new(GROUP_ID).expect("group ID")]),
             },
@@ -2334,15 +2502,21 @@ async fn terminal_batch_update_replaces_state_and_groups_once_or_rolls_back_ever
 
     assert_eq!(result.config_revision.get(), 2);
     assert_eq!(result.account_ids.len(), 2);
-    let scheduling: Vec<(bool, Option<i64>, i16)> = sqlx::query_as(
-        "select enabled, concurrency_limit, weight
+    let scheduling: Vec<(bool, Option<i64>, Option<i64>, i16)> = sqlx::query_as(
+        "select enabled, concurrency_limit, rpm_limit, weight
          from provider_accounts where id = any($1::text[]) order by id",
     )
     .bind(&account_ids)
     .fetch_all(&database.pool)
     .await
     .expect("load batch account state");
-    assert_eq!(scheduling, [(false, Some(7), 25), (false, Some(7), 25)]);
+    assert_eq!(
+        scheduling,
+        [
+            (false, Some(7), Some(17), 25),
+            (false, Some(7), Some(17), 25)
+        ]
+    );
     for account_id in &account_ids {
         assert_eq!(
             account_group_ids(&database.pool, account_id).await,
@@ -2363,6 +2537,7 @@ async fn terminal_batch_update_replaces_state_and_groups_once_or_rolls_back_ever
                 account_ids: account_ids.clone(),
                 enabled: Some(true),
                 concurrency_limit: Some(None),
+                rpm_limit: Some(None),
                 weight: Some(gateway_core::account::AccountWeight::DEFAULT),
                 group_ids: Some(vec![
                     AccountGroupId::new("grp_00000000000000000000000000000072")
@@ -2383,15 +2558,21 @@ async fn terminal_batch_update_replaces_state_and_groups_once_or_rolls_back_ever
         audit_count(&database.pool, &context.request_id).await,
         audit_before_failure
     );
-    let scheduling: Vec<(bool, Option<i64>, i16)> = sqlx::query_as(
-        "select enabled, concurrency_limit, weight
+    let scheduling: Vec<(bool, Option<i64>, Option<i64>, i16)> = sqlx::query_as(
+        "select enabled, concurrency_limit, rpm_limit, weight
          from provider_accounts where id = any($1::text[]) order by id",
     )
     .bind(&account_ids)
     .fetch_all(&database.pool)
     .await
     .expect("load rolled back account state");
-    assert_eq!(scheduling, [(false, Some(7), 25), (false, Some(7), 25)]);
+    assert_eq!(
+        scheduling,
+        [
+            (false, Some(7), Some(17), 25),
+            (false, Some(7), Some(17), 25)
+        ]
+    );
     for account_id in &account_ids {
         assert_eq!(
             account_group_ids(&database.pool, account_id).await,
@@ -2572,6 +2753,7 @@ async fn authorization_create_returns_existing_account_id_when_identity_is_upser
                     model_access: Default::default(),
                     enabled: false,
                     concurrency_limit: None,
+                    rpm_limit: None,
                     weight: gateway_core::account::AccountWeight::new(9).expect("weight"),
                     group_ids: Vec::new(),
                 }),
@@ -2779,6 +2961,7 @@ async fn core_refresh_cas_updates_profile_and_credential_under_one_revision() {
             next_refresh_at: None,
             enabled: true,
             concurrency_limit: None,
+            rpm_limit: None,
             weight: gateway_core::account::AccountWeight::DEFAULT,
             credential_state: CredentialState::Ready,
             credential_observed_at: Utc::now(),
@@ -3116,6 +3299,7 @@ async fn provider_account_admin_mutations_are_scoped_audited_and_atomic() {
             account_ids: vec!["acct_admin_a".to_owned()],
             enabled: Some(false),
             concurrency_limit: Some(None),
+            rpm_limit: None,
             weight: Some(gateway_core::account::AccountWeight::DEFAULT),
             group_ids: Some(Vec::new()),
             audit: audit("audit_account_disable", "disable", "acct_admin_a"),
@@ -3184,6 +3368,7 @@ async fn credential_rotation_and_settings_share_one_transaction() {
         notes: Some("统一保存".to_owned()),
         enabled: false,
         concurrency_limit: Some(AccountConcurrencyLimit::new(3).unwrap()),
+        rpm_limit: None,
         weight: AccountWeight::new(7).unwrap(),
         group_ids: vec![AccountGroupId::new(GROUP_ID).unwrap()],
         model_access: None,
@@ -3519,7 +3704,6 @@ async fn quota_exhaustion_survives_rotation_only_for_the_same_upstream_identity(
 
 #[tokio::test]
 async fn xai_quota_exhaustion_preserves_evidence_and_optional_reset_time() {
-    use chrono::SubsecRound;
     let Some(database) = TestDatabase::create("provider_account_xai_quota").await else {
         return;
     };
@@ -3756,6 +3940,7 @@ pub(super) fn account(id: &str, upstream_user_id: &str) -> NewProviderAccount {
         next_refresh_at: None,
         enabled: true,
         concurrency_limit: None,
+        rpm_limit: None,
         weight: gateway_core::account::AccountWeight::DEFAULT,
         credential_state: CredentialState::Ready,
         credential_observed_at: Utc::now(),
@@ -3954,6 +4139,7 @@ async fn proxy_edit_preserves_an_inflight_token_refresh() {
                 account_id: id.as_str().to_owned(),
                 enabled: true,
                 concurrency_limit: None,
+                rpm_limit: None,
                 weight: gateway_core::account::AccountWeight::DEFAULT,
                 group_ids: vec![],
                 outbound_proxy: Some(gateway_admin::model::proxies::AccountProxySelection::Saved(
@@ -3998,6 +4184,7 @@ async fn account_import_settings_reject_duplicate_source_with_a_different_identi
                 settings: Some(gateway_admin::model::accounts::AccountImportSettings {
                     create_only: true,
                     import_source: Some("sub2api:example.org:123".to_owned()),
+                    rpm_limit: None,
                     platform_icon: None,
                     name: None,
                     notes: None,
@@ -4062,6 +4249,7 @@ async fn account_import_settings_apply_atomically_to_new_and_existing_identities
         model_access: Default::default(),
         enabled: false,
         concurrency_limit: Some(AccountConcurrencyLimit::new(3).expect("concurrency")),
+        rpm_limit: None,
         weight: AccountWeight::new(7).expect("weight"),
         group_ids: vec![AccountGroupId::new(GROUP_ID).expect("group ID")],
     };
@@ -4209,6 +4397,7 @@ async fn model_access_only_batch_update_preserves_other_settings_and_survives_re
         account_ids: vec![input.id.clone()],
         enabled: None,
         concurrency_limit: None,
+        rpm_limit: None,
         weight: None,
         group_ids: None,
         outbound_proxy: None,
@@ -4356,6 +4545,7 @@ async fn disabling_quota_credits_revokes_credit_only_access_even_with_a_late_obs
             auto_use_quota_credits: Some(enabled),
             enabled: None,
             concurrency_limit: None,
+            rpm_limit: None,
             weight: None,
             model_access: None,
             group_ids: None,

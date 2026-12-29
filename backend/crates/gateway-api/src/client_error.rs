@@ -108,6 +108,13 @@ pub(crate) fn capacity_error_for_client(data: &Value) -> Option<Value> {
 /// Gateway 错误的 OpenAI HTTP 表达
 pub fn gateway_error_response(error: &GatewayError) -> Response {
     let (status, default_type, default_code) = gateway_error_contract(error.kind());
+    let status = if error.kind() == GatewayErrorKind::InvalidRequest
+        && error.client_error_code() == Some("request_too_large")
+    {
+        StatusCode::PAYLOAD_TOO_LARGE
+    } else {
+        status
+    };
     let (status, Json(mut body)) = openai_error_response(
         status,
         error.client_message(),
@@ -122,12 +129,13 @@ pub fn gateway_error_response(error: &GatewayError) -> Response {
     if let Some(parameter) = error.client_error_parameter() {
         body["error"]["param"] = parameter.into();
     }
+    let retry_after = apply_retry_advice(error, &mut body["error"]);
     let mut response = (status, Json(body)).into_response();
     response.extensions_mut().insert(error.clone());
     if let Some(code) = error.client_access_code() {
         response.extensions_mut().insert(AccessRejection(code));
     }
-    if let Some(seconds) = retry_after_seconds(error) {
+    if let Some(seconds) = retry_after {
         response
             .headers_mut()
             .insert(axum::http::header::RETRY_AFTER, HeaderValue::from(seconds));
@@ -135,14 +143,22 @@ pub fn gateway_error_response(error: &GatewayError) -> Response {
     response
 }
 
-/// HTTP 和 WS 的等待秒数均向上取整，避免客户端在冷却到期前重新发起请求
-pub(crate) fn retry_after_seconds(error: &GatewayError) -> Option<u64> {
-    error.retry_after().map(|delay| {
-        delay
+/// Codex 读取绝对重置时间，响应头和错误对象共用向上取整的剩余秒数
+pub(crate) fn apply_retry_advice(error: &GatewayError, detail: &mut Value) -> Option<u64> {
+    let delay = error.retry_after()?;
+    let seconds = delay
+        .as_secs()
+        .saturating_add(u64::from(delay.subsec_nanos() > 0))
+        .max(1);
+    if let Some(at) = error.quota_reset_at() {
+        detail["resets_at"] = at
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
             .as_secs()
-            .saturating_add(u64::from(delay.subsec_nanos() > 0))
-            .max(1)
-    })
+            .into();
+        detail["resets_in_seconds"] = seconds.into();
+    }
+    Some(seconds)
 }
 
 /// Gateway 错误稳定映射，供 HTTP、SSE 和 WebSocket 共用
@@ -195,6 +211,11 @@ pub const fn gateway_error_contract(
             StatusCode::SERVICE_UNAVAILABLE,
             "server_error",
             "provider_infrastructure_unavailable",
+        ),
+        GatewayErrorKind::RuntimeConfigurationUnavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_error",
+            kind.as_str(),
         ),
         GatewayErrorKind::MiddlewareCapacityUnavailable => (
             StatusCode::SERVICE_UNAVAILABLE,

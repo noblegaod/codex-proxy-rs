@@ -142,9 +142,16 @@ fn route_selectors(raw: &str) -> Option<(Vec<String>, Vec<String>)> {
         let id = parts.next()?;
         let user = parts.next()?.parse::<i64>().ok()?;
         let key = parts.next()?.parse::<i64>().ok()?;
-        if ids.len() >= 64 || parts.next().is_some() || user <= 0 || user >= (1_i64 << 52)
-            || key <= 0 || id.is_empty() || id.len() > 128
-            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        if ids.len() >= 64
+            || parts.next().is_some()
+            || user <= 0
+            || user >= (1_i64 << 52)
+            || key <= 0
+            || id.is_empty()
+            || id.len() > 128
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         {
             return None;
         }

@@ -21,7 +21,7 @@ use gateway_protocol::openai::OPENAI_PROTOCOL;
 use crate::data_plane::error::{gateway_error_contract, gateway_error_from_engine};
 use crate::data_plane::middleware::{PendingExecution, StreamDelivery, pending_execution_response};
 use crate::data_plane::responses::validation::{
-    ResponseValidationFacts, ResponsesDeliveryValidator, response_error_code,
+    ResponseValidationFacts, ResponsesDeliveryValidator, WebSocketDelivery, response_error_code,
     websocket_control_error_code,
 };
 
@@ -31,7 +31,8 @@ use super::{
         ConnectionEvent, FramePhase, ResponsesWebSocketConnection, WriteContext, WriteOutcome,
     },
     protocol::{
-        error_event, initial_engine_error_event, is_response_create, response_metadata_event,
+        error_event, gateway_error_event, initial_engine_error_event, is_response_create,
+        response_metadata_event,
     },
 };
 
@@ -196,8 +197,8 @@ pub(super) async fn forward_response(
         }
     };
     let mut delivery_validator = ResponsesDeliveryValidator::default();
-    let first_error_code = match validate_frame(&first, &mut delivery_validator, &validation) {
-        Ok(code) => code,
+    let first_delivery = match validate_frame(&first, &mut delivery_validator, &validation) {
+        Ok(delivery) => delivery,
         Err(error) => return fail_body(connection, body, error, &request_id).await,
     };
     if let Err(error) = body.commit_downstream(None).await {
@@ -215,10 +216,10 @@ pub(super) async fn forward_response(
     }
 
     let mut first_frame_written = false;
-    let mut current = Some((first, first_error_code));
+    let mut current = Some((first, first_delivery));
     let mut terminal_write = None;
     loop {
-        let (frame, error_code) = match current.take() {
+        let (frame, delivery) = match current.take() {
             Some(frame) => frame,
             None => {
                 match next_body_input(
@@ -234,7 +235,7 @@ pub(super) async fn forward_response(
                 {
                     BodyInput::Frame(Ok(Some(frame))) if terminal_write.is_none() => {
                         match validate_frame(&frame, &mut delivery_validator, &validation) {
-                            Ok(code) => (frame, code),
+                            Ok(delivery) => (frame, delivery),
                             Err(error) => {
                                 return fail_body(connection, body, error, &request_id).await;
                             }
@@ -292,11 +293,16 @@ pub(super) async fn forward_response(
             (true, true) => FramePhase::Terminal,
             (true, false) => FramePhase::Data,
         };
-        let created_id = super::interrupt::ResponseInterrupt::created_id(&message);
+        // 仅 created 需要核对中断目标，保留独立的重复字段检查
+        let created_id = if delivery.check_created_id {
+            super::interrupt::ResponseInterrupt::created_id(&message)
+        } else {
+            None
+        };
         let Ok(write) = connection
             .send_text(
                 message,
-                WriteContext::request(&request_id, phase).with_error_code(error_code),
+                WriteContext::request(&request_id, phase).with_error_code(delivery.error_code),
             )
             .await
         else {
@@ -330,7 +336,7 @@ fn validate_frame(
     frame: &MiddlewareFrame,
     validator: &mut ResponsesDeliveryValidator,
     facts: &ResponseValidationFacts,
-) -> Result<Option<Arc<str>>, MiddlewareError> {
+) -> Result<WebSocketDelivery, MiddlewareError> {
     if !matches!(
         frame.framing(),
         MiddlewareFraming::JsonDocument | MiddlewareFraming::RawBytes
@@ -618,20 +624,8 @@ impl WebSocketExecutionBody {
         error: GatewayError,
         headers: serde_json::Map<String, serde_json::Value>,
     ) {
-        let (status, default_type, default_code) = gateway_error_contract(error.kind());
         self.pending.push_back(MiddlewareFrame::new(
-            Bytes::from(
-                error_event(
-                    status,
-                    error.client_error_type().unwrap_or(default_type),
-                    error.client_error_code().unwrap_or(default_code),
-                    error.client_message(),
-                    None,
-                    Some(&self.request_id),
-                    headers,
-                )
-                .to_string(),
-            ),
+            Bytes::from(gateway_error_event(&error, None, &self.request_id, headers).to_string()),
             MiddlewareFraming::JsonDocument,
             true,
         ));
@@ -697,20 +691,7 @@ pub(super) async fn send_gateway_error(
     error: &GatewayError,
     request_id: &Arc<str>,
 ) -> ForwardOutcome {
-    let (status, default_type, default_code) = gateway_error_contract(error.kind());
-    let mut headers = serde_json::Map::new();
-    if let Some(seconds) = crate::client_error::retry_after_seconds(error) {
-        headers.insert("retry-after".to_owned(), seconds.to_string().into());
-    }
-    let event = error_event(
-        status,
-        error.client_error_type().unwrap_or(default_type),
-        error.client_error_code().unwrap_or(default_code),
-        error.client_message(),
-        error.client_error_parameter(),
-        Some(request_id),
-        headers,
-    );
+    let event = gateway_error_event(error, None, request_id, serde_json::Map::new());
     send_request_error(connection, event, request_id).await
 }
 

@@ -1,4 +1,13 @@
-//! OpenAI 请求的国家、路由头与 OAuth 审核模型设置
+//! OpenAI 请求的国家、关联标识、路由头与 OAuth 审核模型设置
+
+/// 出站关联标识与缓存键的隔离范围，不改变账号亲和与原生续接归属
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenAiCorrelationScope {
+    #[default]
+    ClientAccount,
+    ClientKey,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -88,6 +97,7 @@ pub struct OpenAiRequestSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_routing: Option<SessionRouting>,
     pub request_country: OpenAiRequestCountry,
+    pub correlation_scope: OpenAiCorrelationScope,
     pub oauth_guardian_review_model: bool,
     pub residency: Option<String>,
     pub account_routing_override: Option<String>,
@@ -153,6 +163,7 @@ impl Default for OpenAiRequestSettings {
         Self {
             session_routing: None,
             request_country: Default::default(),
+            correlation_scope: Default::default(),
             oauth_guardian_review_model: true,
             residency: None,
             account_routing_override: None,

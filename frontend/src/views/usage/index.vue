@@ -8,6 +8,7 @@ import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconHintPopover from '@/components/IconHintPopover.vue'
 import ProviderFilter from '@/components/ProviderFilter.vue'
+import TableRefreshButton from '@/components/TableRefreshButton.vue'
 import UsageRecordsTable from '@/components/usage-records-table/index.vue'
 import UsageRecordStatusFilter from '@/components/UsageRecordStatusFilter.vue'
 import UsageDetailModal from './components/UsageDetailModal.vue'
@@ -70,7 +71,6 @@ const {
   diagnostics,
   performanceMetric,
   costMetric,
-  refreshingList,
   diagnosticDimension,
   loadUsageRecords,
   refreshUsageRecords,
@@ -124,7 +124,6 @@ function showUserRecords(actor: string) {
           />
           <ProviderFilter
             v-model="providerQuery"
-            :disabled="refreshingList"
             :compact="pageWidth < 400"
             class="shrink-0"
           />
@@ -167,9 +166,6 @@ function showUserRecords(actor: string) {
           <UsageFilters
             v-model:field="filterField"
             v-model:value="filterValue"
-            :loading="loading"
-            :refreshing="refreshingList"
-            @refresh="refreshUsageRecords"
           >
             <template #actions>
               <ZSelect
@@ -180,11 +176,12 @@ function showUserRecords(actor: string) {
                 class="w-38"
               />
               <UsageRecordStatusFilter v-model="recordView" show-labels />
+              <TableRefreshButton :disabled="loading" :refresh="refreshUsageRecords" />
               <ZTableColumnSettings
-                :options="columns.columnOptions.value"
-                @change="columns.setColumnVisible"
-                @reorder="columns.setColumnOrder"
-                @reset="columns.resetColumns"
+                :options="tableColumns.columnOptions.value"
+                @change="tableColumns.setColumnVisible"
+                @reorder="tableColumns.setColumnOrder"
+                @reset="tableColumns.resetColumns"
               />
             </template>
           </UsageFilters>
@@ -195,6 +192,7 @@ function showUserRecords(actor: string) {
               class="min-h-0 flex-1"
               :columns="tableColumns.visibleColumns.value"
               :rows="records"
+              :show-account-avatar="false"
               :loading="loading"
               :empty-text="t('usage.page.noRequestsMatchTheseFilters')"
             >

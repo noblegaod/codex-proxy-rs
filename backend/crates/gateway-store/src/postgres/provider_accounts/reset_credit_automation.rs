@@ -3,13 +3,30 @@
 use std::{collections::BTreeMap, time::SystemTime};
 
 use super::*;
+use crate::postgres::AdvisorySession;
 use gateway_admin::{
     model::{
         audit::MutationAuditOperation,
         reset_credit_automation::{ResetCreditAutomation, ResetCreditAutomationState},
     },
-    ports::reset_credit_automation::ResetCreditAutomationStore,
+    ports::reset_credit_automation::{ResetCreditAutomationStore, ResetCreditGuard},
 };
+use sqlx::Connection as _;
+
+struct PgResetCreditGuard {
+    session: AdvisorySession,
+}
+
+#[async_trait]
+impl ResetCreditGuard for PgResetCreditGuard {
+    async fn check(&mut self) -> AdminStoreResult<()> {
+        self.session
+            .connection()
+            .ping()
+            .await
+            .map_err(|source| automation_error("check reset-credit lock", source))
+    }
+}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct StoredResetCreditAutomation {
@@ -32,8 +49,9 @@ impl PgProviderAccountRepository {
              from provider_accounts a cross join runtime_settings r
              where a.id = any($1) and a.enabled
                and a.reset_credit_automation_json ->> 'enabled' = 'true'
-               and not r.reset_credit_on_low_weekly_quota
-               and r.reset_credit_max_weekly_remaining_percent is null",
+               and (r.reset_credit_also_on_expiry
+                    or (not r.reset_credit_on_low_weekly_quota
+                        and r.reset_credit_max_weekly_remaining_percent is null))",
         )
         .bind(ids)
         .fetch_all(&self.pool)
@@ -57,6 +75,35 @@ impl PgProviderAccountRepository {
 
 #[async_trait]
 impl ResetCreditAutomationStore for PgAdminAccountStore {
+    async fn try_lock_reset_credit(
+        &self,
+        account_id: &str,
+    ) -> AdminStoreResult<Option<Box<dyn ResetCreditGuard>>> {
+        let mut session = self
+            .advisory_sessions
+            .try_acquire()
+            .await
+            .map_err(|source| automation_error("open reset-credit lock session", source))?
+            .ok_or_else(|| {
+                AdminStoreError::new(
+                    AdminStoreErrorKind::Unavailable,
+                    "reset-credit automation",
+                    "no advisory lock session available",
+                )
+            })?;
+        let locked: bool = sqlx::query_scalar(
+            "select pg_try_advisory_lock(hashtextextended(current_schema() || ':' || $1::text, 739223))",
+        )
+        .bind(account_id)
+        .fetch_one(session.connection())
+        .await
+        .map_err(|source| automation_error("lock reset-credit account", source))?;
+        if !locked {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(PgResetCreditGuard { session })))
+    }
+
     async fn reset_credit_automation(
         &self,
         account_id: &str,

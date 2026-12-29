@@ -1,20 +1,23 @@
 <script setup lang="ts">
 import type { Account } from '@/api'
 
-import { useTableColumns, ZCard, ZConfirmDialog, ZIconButton, ZPageHeader, ZPagination, ZTable, ZTableColumnSettings, ZTooltip } from '@codex-proxy/ui'
+import { ZCard, ZConfirmDialog, ZIconButton, ZPageHeader, ZPagination, ZTable, ZTableColumnSettings, ZTooltip } from '@codex-proxy/ui'
 
-import { CalendarClock, ChevronRight } from '@lucide/vue'
+import { CalendarClock } from '@lucide/vue'
 import { useElementSize } from '@vueuse/core'
 import { computed, onMounted, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { getAccountDetail } from '@/api'
+import AccountIdentityCell from '@/components/account-identity-cell/index.vue'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import AccountGroupMarks from '@/components/AccountGroupMarks.vue'
 import LastUsedAtCell from '@/components/LastUsedAtCell.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
+import TableRefreshButton from '@/components/TableRefreshButton.vue'
 import { useAccountGroupCatalog } from '@/composables/useAccountGroupCatalog'
 import { useAsyncAction } from '@/composables/useAsyncAction'
+import { useTableColumnSettings } from '@/composables/useTableColumnSettings'
 import { accountIdentityLabel } from '@/utils/accountIdentity'
 import AccountConcurrencyModal from './components/account-concurrency-modal/index.vue'
 import AccountConnectionTestModal from './components/account-connection-test-modal/index.vue'
@@ -26,8 +29,8 @@ import AccountSchedule from './components/account-schedule/index.vue'
 import AccountStatusBadge from './components/account-status-badge/index.vue'
 import AccountBatchEditModal from './components/AccountBatchEditModal.vue'
 import AccountEditModal from './components/AccountEditModal.vue'
+import AccountExpandButton from './components/AccountExpandButton.vue'
 import AccountFilters from './components/AccountFilters.vue'
-import AccountIdentityCell from './components/AccountIdentityCell.vue'
 import AccountOverviewCards from './components/AccountOverviewCards.vue'
 import AccountProxyCell from './components/AccountProxyCell.vue'
 import AccountTableActions from './components/AccountTableActions.vue'
@@ -50,11 +53,9 @@ function openConcurrency(account: Account) {
 
 const createModal = useTemplateRef('createModal')
 const connectionTest = useTemplateRef('connectionTest')
-const usageHeading = useTemplateRef<HTMLElement>('usageHeading')
-const usageSortButton = computed(() => usageHeading.value?.closest('button'))
 const editingAccount = shallowRef<Account>()
 const batchAccounts = shallowRef<Account[]>()
-const { visibleColumns, columnOptions, setColumnVisible, setColumnOrder, resetColumns } = useTableColumns(accountColumns, 'accounts')
+const { visibleColumns, columnOptions, setColumnVisible, setColumnOrder, resetColumns } = useTableColumnSettings(accountColumns, 'accounts')
 const { width: tableWidth } = useElementSize(useTemplateRef<HTMLElement>('tableArea'))
 const tableColumns = computed(() => {
   const columns = visibleColumns.value
@@ -91,15 +92,14 @@ const {
   providerQuery,
   statusQuery,
   groupQuery,
-  sort,
+  sortState,
   accountSummary,
   accountPagination,
   refreshScheduling,
   replaceAccount,
   handlePageChange,
   handlePageSizeChange,
-  handleSortChange,
-} = useAccountsQuery()
+} = useAccountsQuery(visibleColumns)
 
 const route = useRoute()
 const openSourceAccount = useAsyncAction()
@@ -124,7 +124,6 @@ const {
   selectedIds,
   selectedAccountsById,
   getSelectedAccounts,
-  expandedAccountIds,
   selectedRowKeys,
   expandedRowKeys,
   toggleExpanded,
@@ -223,6 +222,7 @@ const {
           @set-selected-scheduling="handleSetScheduling('selected', $event)"
         >
           <template #actions>
+            <TableRefreshButton :disabled="loading" :refresh="() => loadAccounts({ background: true })" />
             <ZTooltip v-slot="{ close }" placement="top" effect="light" :offset="6" :show-after="400" :content="t('accounts.schedule.entry')">
               <ZIconButton plain :aria-label="t('accounts.schedule.entry')" aria-haspopup="dialog" :aria-expanded="showSchedule" @click="close(); showSchedule = true">
                 <CalendarClock class="size-4.5" aria-hidden="true" />
@@ -243,29 +243,16 @@ const {
           <!-- 表格行数不参与卡片最小高度计算，让筛选栏换行时仍有空间滚动列表 -->
           <ZTable
             v-model:selected-row-keys="selectedRowKeys"
+            v-model:sort-state="sortState"
             class="min-h-100 flex-1 [--z-table-row-height:72px] contain-size @lg/page:min-h-48"
             :columns="tableColumns"
             :data="accounts"
             :loading="loading"
             :expanded-row-keys="expandedRowKeys"
-            :sort="sort"
             :empty-text="t('accounts.page.noAccountDataYet')"
-            @sort-change="handleSortChange"
           >
             <template #expander="{ row }">
-              <ZIconButton
-                text
-                size="small"
-                class="size-6!"
-                :aria-label="expandedAccountIds.has(row.id) ? t('accounts.page.collapseStatistics') : t('accounts.page.expandStatistics')"
-                :aria-expanded="expandedAccountIds.has(row.id)"
-                @click.stop="toggleExpanded(row.id)"
-              >
-                <ChevronRight
-                  class="size-4 transition-transform"
-                  :class="expandedAccountIds.has(row.id) && 'rotate-90'"
-                />
-              </ZIconButton>
+              <AccountExpandButton :account-id="row.id" :expanded-ids="expandedRowKeys" @toggle="toggleExpanded" />
             </template>
 
             <template #identity="{ row }">
@@ -303,10 +290,6 @@ const {
               <div class="-mx-3 flex min-w-0 justify-center">
                 <AccountPlanBadge wrap :upstream="row.upstream" :authentication-kind="row.authenticationKind" :plan-type="row.planType" :plan-type-display="row.planTypeDisplay" />
               </div>
-            </template>
-
-            <template #header-usage="{ column }">
-              <span ref="usageHeading">{{ column.label }}</span>
             </template>
 
             <template #usage="{ row }">
@@ -357,10 +340,6 @@ const {
               </div>
             </template>
           </ZTable>
-          <ZTooltip
-            v-if="usageSortButton" virtual-triggering :virtual-ref="usageSortButton" :trigger="['hover', 'focus']"
-            placement="top" :offset="6" :show-after="400" :content="t('accounts.fields.usageSort')"
-          />
           <ZPagination
             v-bind="accountPagination"
             :disabled="loading"
@@ -374,7 +353,7 @@ const {
     <AccountSchedule v-if="showSchedule" v-model="showSchedule" @saved="refreshAccountsSilently" />
     <AccountConcurrencyModal v-model="showConcurrency" :account="concurrencyAccount" />
 
-    <AccountConnectionTestModal ref="connectionTest" @completed="refreshAccountsSilently" />
+    <AccountConnectionTestModal ref="connectionTest" :accounts="accounts" @completed="refreshAccountsSilently" />
 
     <AccountImportTasks
       v-model="showImportTasks"
