@@ -11,6 +11,7 @@ import { openAiFlowState } from './useAccountAuthorization'
 
 const props = defineProps<{
   openai: boolean
+  manualCallbackOnly?: boolean
   panelTitle: string
   panelDescription: string
   callbackLabel: string
@@ -119,13 +120,14 @@ watch([
             {{ panelTitle }}
           </p>
           <p class="m-0 mt-1 text-z-sm leading-[1.55] font-medium text-z-text-secondary">
-            {{ openai ? t('navigation.ops.guide') : panelDescription }}
+            {{ openai && !manualCallbackOnly ? t('navigation.ops.guide') : panelDescription }}
           </p>
         </div>
       </div>
     </div>
 
     <ZButton
+      v-if="!manualCallbackOnly"
       class="self-start"
       :loading="authorization.status === 'starting'"
       :disabled="disabled"
@@ -134,7 +136,7 @@ watch([
       {{ authUrl ? t('accounts.onboarding.regenerateAuthorizationLink') : t('accounts.onboarding.generateAuthorizationLink') }}
     </ZButton>
 
-    <div v-if="officialUrl && !callback" class="flex flex-col items-start gap-2 text-z-sm">
+    <div v-if="!manualCallbackOnly && officialUrl && !callback" class="flex flex-col items-start gap-2 text-z-sm">
       <ZButton v-if="local === 'waiting' || local === 'connecting'" size="small" @click="local = 'idle'">
         {{ t('navigation.ops.stopLocal') }}
       </ZButton>
@@ -159,7 +161,7 @@ watch([
     <p v-else-if="openai && authorization.status === 'waiting'" class="text-z-sm text-z-text-secondary">
       {{ t('navigation.ops.remaining', { time: remaining }) }}
     </p>
-    <ZForm v-if="authUrl && (!openai || authorization.status !== 'expired')">
+    <ZForm v-if="!manualCallbackOnly && authUrl && (!openai || authorization.status !== 'expired')">
       <ZFormItem :label="t('accounts.onboarding.authorizationLink')">
         <template #extra>
           <ZIconButton

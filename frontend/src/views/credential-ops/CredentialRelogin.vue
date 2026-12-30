@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import type { Account } from '@/api'
-import { ZButton, ZDialog, ZFormItem, ZSelect } from '@codex-proxy/ui'
-import { computed, onScopeDispose, shallowRef } from 'vue'
+import { ZButton, ZDialog, ZFormItem, ZSegmented, ZSelect } from '@codex-proxy/ui'
+import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useCopyText } from '@/composables/useCopyText'
 import { useProxyCatalog } from '@/composables/useProxyCatalog'
 import { notification } from '@/plugins/notification'
 import { countryName, proxyExitLocation } from '@/utils/proxyLocation'
+import AccountOAuthFields from '../accounts/components/account-create-modal/AccountOAuthFields.vue'
 import { openAiFlowState, useAccountAuthorization } from '../accounts/components/account-create-modal/useAccountAuthorization'
 
 const props = defineProps<{ account: Account }>()
@@ -14,6 +15,17 @@ const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n({ useScope: 'global' })
 const { proxies, loading } = useProxyCatalog()
 const copy = useCopyText()
+const mode = shallowRef('browser')
+const modes = computed(() => [
+  {
+    label: t('navigation.ops.browserLogin'),
+    value: 'browser',
+  },
+  {
+    label: t('navigation.ops.helperLogin'),
+    value: 'helper',
+  },
+])
 const proxyId = shallowRef(props.account.outboundProxyId ?? '')
 const selected = computed(() => proxies.value.find(p => p.enabled && p.id === proxyId.value))
 const options = computed(() => proxies.value.filter(p => p.enabled).map((p) => {
@@ -46,6 +58,10 @@ const authorization = useAccountAuthorization(async () => {
 const { view, callback, busy } = authorization
 const phase = shallowRef<'idle' | 'connecting' | 'waiting' | 'failed'>('idle')
 const working = computed(() => busy.value || phase.value === 'connecting' || phase.value === 'waiting')
+watch([mode, proxyId], () => {
+  authorization.reset()
+  phase.value = 'idle'
+})
 const controller = new AbortController()
 let timer: ReturnType<typeof setTimeout>
 onScopeDispose(() => {
@@ -96,21 +112,24 @@ async function login() {
   const proxy = selected.value
   if (!proxy || working.value)
     return
+  const { id, name, provider } = props.account
+  const start = {
+    provider,
+    name,
+    accountId: id,
+    outboundProxyId: proxy.id,
+    resumeAfterLogin: true,
+  }
+  if (mode.value === 'browser') {
+    await authorization.start({ start })
+    return
+  }
   authorization.reset()
   phase.value = 'connecting'
   try {
     if (!(await local('ready', proxy.endpoint)).ok)
       throw new Error()
-    const { id, name, provider } = props.account
-    await authorization.start({
-      start: {
-        provider,
-        name,
-        accountId: id,
-        outboundProxyId: proxy.id,
-        resumeAfterLogin: true,
-      },
-    })
+    await authorization.start({ start })
     const url = view.value.flow?.authorizationUrl
     if (!url || controller.signal.aborted) {
       phase.value = 'idle'
@@ -130,12 +149,30 @@ async function login() {
 
 <template>
   <ZDialog :model-value="true" :title="t('navigation.ops.restart')" :description="account.email || account.name" width="36rem" @update:model-value="!busy && emit('close')">
-    <div class="grid gap-3 text-z-sm">
+    <div class="grid min-w-0 gap-3 text-z-sm">
+      <ZSegmented v-model="mode" :options="modes" :aria-label="t('navigation.ops.loginMode')" :disabled="working" class="w-full" />
       <ZFormItem :label="t('accounts.proxy.outboundTunnel')" required>
-        <ZSelect v-model="proxyId" filterable :options="options" :disabled="loading || working" :aria-label="t('accounts.proxy.outboundTunnel')" @update:model-value="authorization.reset(); phase = 'idle'" />
+        <ZSelect v-model="proxyId" filterable :options="options" :disabled="loading || working" :aria-label="t('accounts.proxy.outboundTunnel')" />
       </ZFormItem>
-      <p>{{ t('navigation.ops.proxyLoginHint') }}</p>
-      <div v-if="command" class="rounded-z bg-z-bg-layout p-3">
+      <p v-if="mode === 'helper'">
+        {{ t('navigation.ops.proxyLoginHint') }}
+      </p>
+      <p v-else-if="!view.flow">
+        {{ t('navigation.ops.browserLoginHint') }}
+      </p>
+      <AccountOAuthFields
+        v-if="mode === 'browser' && view.flow"
+        v-model="callback"
+        openai
+        manual-callback-only
+        :authorization="view"
+        :panel-title="t('accounts.onboarding.reauthorizeAccount')"
+        :panel-description="t('navigation.ops.browserCallbackHint')"
+        :callback-label="t('accounts.onboarding.callbackAddress')"
+        :callback-placeholder="t('accounts.onboarding.fullCallbackHelp')"
+        :disabled="busy"
+      />
+      <div v-if="mode === 'helper' && command" class="rounded-z bg-z-bg-layout p-3">
         <div class="mb-2 flex items-center justify-between gap-2">
           <span>{{ t('navigation.ops.prepareHelper') }}</span>
           <ZButton size="small" @click="copy(command)">
@@ -144,7 +181,7 @@ async function login() {
         </div>
         <code class="break-all">{{ command }}</code>
       </div>
-      <p v-if="phase === 'failed' || view.callbackError" role="alert" class="text-z-error-text">
+      <p v-if="mode === 'helper' && (phase === 'failed' || view.callbackError)" role="alert" class="text-z-error-text">
         {{ view.callbackError || t('navigation.ops.helperFailed') }}
       </p>
       <p v-else-if="phase === 'waiting' || view.status === 'completing'" role="status" class="text-z-primary-text">
@@ -155,7 +192,15 @@ async function login() {
       <ZButton :disabled="busy" @click="emit('close')">
         {{ t('common.actions.cancel') }}
       </ZButton>
-      <ZButton v-if="callback && !view.callbackError && view.status !== 'expired'" type="primary" :loading="busy" @click="authorization.complete()">
+      <template v-if="mode === 'browser'">
+        <ZButton :type="view.flow && view.status !== 'expired' ? 'default' : 'primary'" :disabled="!selected || busy" :loading="view.status === 'starting'" @click="login">
+          {{ view.flow ? t('accounts.onboarding.regenerateAuthorizationLink') : t('accounts.onboarding.generateAuthorizationLink') }}
+        </ZButton>
+        <ZButton v-if="view.flow && view.status !== 'expired'" type="primary" :disabled="!callback.trim() || !!view.callbackError" :loading="busy" @click="authorization.complete()">
+          {{ t('navigation.ops.verifyAndResume') }}
+        </ZButton>
+      </template>
+      <ZButton v-else-if="callback && !view.callbackError && view.status !== 'expired'" type="primary" :loading="busy" @click="authorization.complete()">
         {{ t('navigation.ops.retryVerification') }}
       </ZButton>
       <ZButton v-else type="primary" :disabled="!command || working" :loading="working" @click="login">
