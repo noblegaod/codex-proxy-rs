@@ -6,6 +6,7 @@ import { useI18n } from 'vue-i18n'
 import { useCopyText } from '@/composables/useCopyText'
 import { useProxyCatalog } from '@/composables/useProxyCatalog'
 import { notification } from '@/plugins/notification'
+import { formatProviderLabel } from '@/providers/catalog'
 import { countryName, proxyExitLocation } from '@/utils/proxyLocation'
 import AccountOAuthFields from '../accounts/components/account-create-modal/AccountOAuthFields.vue'
 import { openAiFlowState, useAccountAuthorization } from '../accounts/components/account-create-modal/useAccountAuthorization'
@@ -62,6 +63,11 @@ watch([mode, proxyId], () => {
   authorization.reset()
   phase.value = 'idle'
 })
+// 仅首次加载已绑定的可用代理时自动生成链接，改选代理后由用户手动确认绑定。
+watch(selected, (proxy) => {
+  if (mode.value === 'browser' && proxy && proxy.id === props.account.outboundProxyId)
+    void login()
+}, { once: true })
 const controller = new AbortController()
 let timer: ReturnType<typeof setTimeout>
 onScopeDispose(() => {
@@ -148,7 +154,7 @@ async function login() {
 </script>
 
 <template>
-  <ZDialog :model-value="true" :title="t('navigation.ops.restart')" :description="account.email || account.name" width="36rem" @update:model-value="!busy && emit('close')">
+  <ZDialog :model-value="true" :title="mode === 'browser' ? t('accounts.onboarding.reauthorizeAccount') : t('navigation.ops.restart')" :description="account.email || account.name" width="36rem" @update:model-value="!busy && emit('close')">
     <div class="grid min-w-0 gap-3 text-z-sm">
       <ZSegmented v-model="mode" :options="modes" :aria-label="t('navigation.ops.loginMode')" :disabled="working" class="w-full" />
       <ZFormItem :label="t('accounts.proxy.outboundTunnel')" required>
@@ -157,20 +163,18 @@ async function login() {
       <p v-if="mode === 'helper'">
         {{ t('navigation.ops.proxyLoginHint') }}
       </p>
-      <p v-else-if="!view.flow">
-        {{ t('navigation.ops.browserLoginHint') }}
-      </p>
       <AccountOAuthFields
-        v-if="mode === 'browser' && view.flow"
+        v-else
         v-model="callback"
         openai
         manual-callback-only
         :authorization="view"
-        :panel-title="t('accounts.onboarding.reauthorizeAccount')"
-        :panel-description="t('navigation.ops.browserCallbackHint')"
+        :panel-title="t('accounts.onboarding.reauthorize', { label: formatProviderLabel(account.provider) })"
+        :panel-description="view.flow ? t('navigation.ops.browserCallbackHint') : t('navigation.ops.browserLoginHint')"
         :callback-label="t('accounts.onboarding.callbackAddress')"
         :callback-placeholder="t('accounts.onboarding.fullCallbackHelp')"
-        :disabled="busy"
+        :disabled="busy || !selected"
+        @regenerate="login"
       />
       <div v-if="mode === 'helper' && command" class="rounded-z bg-z-bg-layout p-3">
         <div class="mb-2 flex items-center justify-between gap-2">
@@ -192,14 +196,9 @@ async function login() {
       <ZButton :disabled="busy" @click="emit('close')">
         {{ t('common.actions.cancel') }}
       </ZButton>
-      <template v-if="mode === 'browser'">
-        <ZButton :type="view.flow && view.status !== 'expired' ? 'default' : 'primary'" :disabled="!selected || busy" :loading="view.status === 'starting'" @click="login">
-          {{ view.flow ? t('accounts.onboarding.regenerateAuthorizationLink') : t('accounts.onboarding.generateAuthorizationLink') }}
-        </ZButton>
-        <ZButton v-if="view.flow && view.status !== 'expired'" type="primary" :disabled="!callback.trim() || !!view.callbackError" :loading="busy" @click="authorization.complete()">
-          {{ t('navigation.ops.verifyAndResume') }}
-        </ZButton>
-      </template>
+      <ZButton v-if="mode === 'browser'" type="primary" :disabled="view.status !== 'waiting' || !callback.trim() || !!view.callbackError" :loading="view.status === 'completing'" @click="authorization.complete()">
+        {{ t('accounts.onboarding.completeReauthorization') }}
+      </ZButton>
       <ZButton v-else-if="callback && !view.callbackError && view.status !== 'expired'" type="primary" :loading="busy" @click="authorization.complete()">
         {{ t('navigation.ops.retryVerification') }}
       </ZButton>

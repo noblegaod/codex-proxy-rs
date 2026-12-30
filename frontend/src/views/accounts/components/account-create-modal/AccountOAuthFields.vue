@@ -127,7 +127,6 @@ watch([
     </div>
 
     <ZButton
-      v-if="!manualCallbackOnly"
       class="self-start"
       :loading="authorization.status === 'starting'"
       :disabled="disabled"
@@ -161,7 +160,7 @@ watch([
     <p v-else-if="openai && authorization.status === 'waiting'" class="text-z-sm text-z-text-secondary">
       {{ t('navigation.ops.remaining', { time: remaining }) }}
     </p>
-    <ZForm v-if="!manualCallbackOnly && authUrl && (!openai || authorization.status !== 'expired')">
+    <ZForm v-if="authUrl && (!openai || authorization.status !== 'expired')">
       <ZFormItem :label="t('accounts.onboarding.authorizationLink')">
         <template #extra>
           <ZIconButton

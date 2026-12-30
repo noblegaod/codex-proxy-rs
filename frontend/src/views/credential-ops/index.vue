@@ -542,7 +542,7 @@ onScopeDispose(() => {
                 </ZButton>
                 <template v-else-if="states[a.id].cooldown">
                   <ZButton v-if="states[a.id].cooldown?.startedAt" size="small" type="primary" :disabled="!!busy || failed" @click="loginAccount = a">
-                    {{ t('navigation.ops.restart') }}
+                    {{ t('accounts.actions.reauthorize') }}
                   </ZButton>
                   <ZButton v-else size="small" :disabled="!!busy || failed" @click="confirmation = { account: a, action: 'confirm_logout' }">
                     {{ t('navigation.ops.confirmLogout') }}
